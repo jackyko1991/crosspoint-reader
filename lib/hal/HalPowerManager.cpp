@@ -151,6 +151,21 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   // button. Must run after display.deepSleep() so the panel controller gets its
   // deep-sleep command while its rail is still up (enterDeepSleep() in main.cpp
   // guarantees that ordering).
+#if CONFIG_PM_ENABLE
+  // Automatic light sleep arms a timer wake source for every nap, and it stays
+  // armed: left in place it would wake deep sleep immediately (the device
+  // "turns itself back on"). Stop automatic light sleep and clear every wake
+  // source so only the power button below can wake the chip.
+  if (pmConfigured_) {
+    esp_pm_config_t cfg = {};
+    cfg.max_freq_mhz = normalFreq;
+    cfg.min_freq_mhz = normalFreq;
+    cfg.light_sleep_enable = false;
+    esp_pm_configure(&cfg);
+  }
+#endif
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+
   freeink::PowerManager::powerDownRailsForSleep();
 
   // Waits for the power button to be physically released (so holding it doesn't
