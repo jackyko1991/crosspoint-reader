@@ -344,6 +344,10 @@ class GfxRenderer {
   bool beginGray8(uint8_t darkGray, uint8_t lightGray);
   // Pushes the gray page with the multi-level waveform and returns to BW mode.
   bool displayGray8Buffer(bool quality = false);
+  // Push only a logical rectangle of the gray8 page (rest of the panel is left
+  // as is). fast=true uses the fast B/W waveform and returns without waiting:
+  // for small pure black/white overlays.
+  bool displayGray8BufferRegion(int x, int y, int w, int h, bool fast);
   uint8_t gray8Level(uint8_t bmpVal) const { return gray8Map_[bmpVal & 3]; }
   // Black text darkens (min), white text lightens (max) the gray page pixel.
   void blendGray8Pixel(int x, int y, uint8_t gray, bool black) const;

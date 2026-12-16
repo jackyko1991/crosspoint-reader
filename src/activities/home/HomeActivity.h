@@ -92,8 +92,12 @@ class HomeActivity final : public Activity {
 #if HOME_GRAYSCALE
   bool renderGrayscalePasses();
 #endif
+  // True when a recent book's cover thumbnail is missing or must be regenerated.
+  bool coversNeedWork(int coverHeight) const;
   bool inputSince(uint32_t sinceMs) const;
   void drawCoverLoadingBadge();
+  // Instant "Loading" feedback on the tapped cover before a book opens.
+  void showOpeningBadge();
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);

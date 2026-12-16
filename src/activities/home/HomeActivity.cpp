@@ -92,10 +92,11 @@ void HomeActivity::drawCoverLoadingBadge() {
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
   const int boxW = textW + 24;
   const int boxH = lineH + 16;
-  const int coverW = metrics.homeCoverHeight * 6 / 10;
-  const int cx = metrics.contentSidePadding + 8 + coverW / 2;
+  // Centre of the whole continue-reading card (cover + book info).
+  const int cx = renderer.getScreenWidth() / 2;
+  const int cy = metrics.homeTopPadding + metrics.homeCoverTileHeight / 2;
   const int x = std::max(0, cx - boxW / 2);
-  const int y = metrics.homeTopPadding + metrics.homeCoverTileHeight / 2 - boxH / 2;
+  const int y = cy - boxH / 2;
   renderer.fillRect(x, y, boxW, boxH, false);
   renderer.drawRect(x, y, boxW, boxH, true);
   renderer.drawText(UI_10_FONT_ID, x + 12, y + 8, label, true);
@@ -155,6 +156,20 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 
   recentsLoaded = true;
   recentsLoading = false;
+}
+
+bool HomeActivity::coversNeedWork(int coverHeight) const {
+  for (const RecentBook& book : recentBooks) {
+    if (book.coverBmpPath.empty()) continue;
+    const bool isEpub = FsHelpers::hasEpubExtension(book.path);
+    if (!isEpub && !FsHelpers::hasXtcExtension(book.path)) continue;
+    const std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
+#if HOME_GRAYSCALE
+    if (thumbNeedsUpgrade(book, coverPath)) return true;
+#endif
+    if (!Storage.exists(coverPath.c_str())) return true;
+  }
+  return false;
 }
 
 void HomeActivity::onEnter() {
@@ -354,6 +369,20 @@ void HomeActivity::render(RenderLock&&) {
   }
 #endif
 
+#if HOME_GRAYSCALE
+  // First draw with every cover thumbnail already on the card: go straight to
+  // the gray screen (one refresh) instead of B/W, an identical B/W redraw and
+  // then the gray pass.
+  if (!firstRenderDone && !coversNeedWork(UITheme::getInstance().getMetrics().homeCoverHeight)) {
+    firstRenderDone = true;
+    recentsLoaded = true;
+    if (renderGrayscalePasses()) {
+      grayDone = true;
+      return;
+    }
+  }
+#endif
+
   renderer.clearScreen();
   bool bufferRestored = coverBufferStored && restoreCoverBuffer();
   drawContent(coverRendered, coverBufferStored, bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
@@ -443,7 +472,42 @@ void HomeActivity::drawContent(bool& coverRenderedRef, bool& coverBufferStoredRe
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
-void HomeActivity::onSelectBook(const std::string& path) { activityManager.goToReader(path); }
+void HomeActivity::showOpeningBadge() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const char* label = tr(STR_LOADING_POPUP);
+  const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
+  const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const int boxW = textW + 24;
+  const int boxH = lineH + 16;
+  // Centre of the whole continue-reading card (cover + book info).
+  const int cx = renderer.getScreenWidth() / 2;
+  const int cy = metrics.homeTopPadding + metrics.homeCoverTileHeight / 2;
+  const int x = std::max(0, cx - boxW / 2);
+  const int y = cy - boxH / 2;
+
+  RenderLock lock;
+#if HOME_GRAYSCALE
+  // Gray screen: draw the badge into the gray page and push only its
+  // rectangle with the fast waveform, leaving the rest of the gray screen.
+  uint8_t dark = 0, light = 0;
+  SETTINGS.textGrayLevels(dark, light);
+  if (SETTINGS.trueGrayRendering && renderer.beginGray8(dark, light)) {
+    renderer.fillRect(x, y, boxW, boxH, false);
+    renderer.drawRect(x, y, boxW, boxH, true);
+    renderer.drawText(UI_10_FONT_ID, x + 12, y + 8, label, true);
+    if (renderer.displayGray8BufferRegion(x, y, boxW, boxH, true)) return;
+  }
+#endif
+  renderer.fillRect(x, y, boxW, boxH, false);
+  renderer.drawRect(x, y, boxW, boxH, true);
+  renderer.drawText(UI_10_FONT_ID, x + 12, y + 8, label, true);
+  renderer.displayBuffer();
+}
+
+void HomeActivity::onSelectBook(const std::string& path) {
+  showOpeningBadge();
+  activityManager.goToReader(path);
+}
 
 void HomeActivity::onFileBrowserOpen() { activityManager.goToFileBrowser(); }
 

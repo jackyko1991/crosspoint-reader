@@ -96,8 +96,8 @@ class HalDisplay {
     return einkDisplay.displayGrayRegion(x, y, w, h);
   }
   bool supportsGray8() const { return einkDisplay.supportsGray8(); }
-  bool displayGray8Region(const uint8_t* gray, uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool quality) {
-    return einkDisplay.displayGray8Region(gray, x, y, w, h, quality);
+  bool displayGray8Region(const uint8_t* gray, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t mode) {
+    return einkDisplay.displayGray8Region(gray, x, y, w, h, mode);
   }
 
   // Tiled grayscale: stream one band of a plane (lsbPlane selects LSB/MSB RAM)

@@ -195,6 +195,12 @@ static bool loadSleepFrameBuffer() {
 }
 
 // Enter deep sleep mode
+// Boards whose first screen is a full multi-level refresh (T5S3 true gray
+// home) don't need the splash's own full refresh to clean the panel: skip it
+// and save ~1.7 s of boot.
+#ifndef BOOT_SKIP_SPLASH
+#define BOOT_SKIP_SPLASH 0
+#endif
 #ifndef IDLE_LIGHT_SLEEP
 #define IDLE_LIGHT_SLEEP 0
 #endif
@@ -445,7 +451,9 @@ void setup() {
       }
       break;
     case BootResume::Splash:
+#if !BOOT_SKIP_SPLASH
       activityManager.goToBoot();
+#endif
       break;
   }
 
