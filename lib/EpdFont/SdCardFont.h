@@ -19,6 +19,18 @@
 // Reader enforcement: SdCardFont::load().
 #define CPFONT_VERSION 4
 
+// Number of on-demand (non-prewarmed) glyphs kept in RAM per SD card font.
+// Override per board in platformio build_flags.
+#ifndef SDCARD_FONT_OVERFLOW_CAPACITY
+#define SDCARD_FONT_OVERFLOW_CAPACITY 8
+#endif
+
+constexpr uint32_t sdCardFontOverflowIndexSize(uint32_t capacity) {
+  uint32_t n = 16;
+  while (n < capacity * 2) n <<= 1;
+  return n;
+}
+
 class SdCardFont {
  public:
   static constexpr uint16_t MAX_PAGE_GLYPHS = 512;
@@ -243,17 +255,35 @@ class SdCardFont {
   };
   OverflowContext overflowCtx_[MAX_STYLES] = {};
 
-  // Shared on-demand overflow buffer (ring buffer of glyphs loaded via glyphMissHandler)
-  static constexpr uint32_t OVERFLOW_CAPACITY = 8;
+  // Shared on-demand overflow buffer (ring buffer of glyphs loaded via glyphMissHandler).
+  // Capacity is a build option: the default 8 suits small-RAM boards; PSRAM boards
+  // (e.g. LilyGo T5S3) set SDCARD_FONT_OVERFLOW_CAPACITY in the thousands so CJK
+  // text that isn't prewarmed (home screen titles, menus) stops re-reading glyphs
+  // from SD. Storage is allocated lazily, in PSRAM when available.
+  static constexpr uint32_t OVERFLOW_CAPACITY = SDCARD_FONT_OVERFLOW_CAPACITY;
+  static_assert(OVERFLOW_CAPACITY >= 1 && OVERFLOW_CAPACITY <= 32768, "overflow capacity out of range");
+  // Large caches survive clearCache() (called around every render) and are only
+  // dropped on font unload. Small caches keep the original per-render behavior.
+  static constexpr bool OVERFLOW_PERSISTS = OVERFLOW_CAPACITY > 64;
+  // Open-addressed hash index over the ring: power of two >= 2 * capacity.
+  static constexpr uint32_t OVERFLOW_INDEX_SIZE = sdCardFontOverflowIndexSize(OVERFLOW_CAPACITY);
   struct OverflowEntry {
     EpdGlyph glyph;
     uint8_t* bitmap = nullptr;
     uint32_t codepoint = 0;
     uint8_t styleIdx = 0;
   };
-  OverflowEntry overflow_[OVERFLOW_CAPACITY] = {};
+  OverflowEntry* overflow_ = nullptr;  // OVERFLOW_CAPACITY entries, allocated on first miss
+  uint16_t* overflowIndex_ = nullptr;  // OVERFLOW_INDEX_SIZE buckets: slot + 1, 0 = empty
   uint32_t overflowCount_ = 0;
   uint32_t overflowNext_ = 0;
+  bool ensureOverflowStorage();
+  void releaseOverflowStorage();
+  static uint32_t overflowKey(uint32_t codepoint, uint8_t styleIdx) { return (codepoint << 2) | styleIdx; }
+  int32_t overflowFind(uint32_t codepoint, uint8_t styleIdx) const;
+  void overflowIndexInsert(uint32_t slot);
+  void overflowIndexErase(uint32_t slot);
+  const OverflowEntry* overflowEntryFor(const EpdGlyph* glyph) const;
 
   // Compact advance-only table for layout measurement (per-style).
   // Built by buildAdvanceTable(), queried by getAdvance().

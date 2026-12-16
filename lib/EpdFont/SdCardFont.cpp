@@ -6,8 +6,16 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+
+#if __has_include(<esp_heap_caps.h>)
+#include <esp_heap_caps.h>
+#include <esp_memory_utils.h>
+#define SDCF_HAS_HEAP_CAPS 1
+#endif
 
 #include "EpdFontFamily.h"
 
@@ -17,6 +25,32 @@ static_assert(sizeof(EpdKernClassEntry) == 3, "EpdKernClassEntry must be 3 bytes
 static_assert(sizeof(EpdLigaturePair) == 8, "EpdLigaturePair must be 8 bytes to match .cpfont file layout");
 
 namespace {
+
+// Overflow glyph cache allocations prefer PSRAM so a large cache doesn't eat
+// internal RAM. All of these are released with free().
+void* overflowAlloc(size_t size) {
+#ifdef SDCF_HAS_HEAP_CAPS
+  if (void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) return p;
+#endif
+  return malloc(size);
+}
+
+void* overflowCalloc(size_t count, size_t size) {
+#ifdef SDCF_HAS_HEAP_CAPS
+  if (void* p = heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) return p;
+#endif
+  return calloc(count, size);
+}
+
+// 32-bit integer mixer (lowbias32) for the overflow hash index.
+uint32_t overflowHash(uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7feb352dU;
+  x ^= x >> 15;
+  x *= 0x846ca68bU;
+  x ^= x >> 16;
+  return x;
+}
 
 // FNV-1a hash for content-based font ID generation
 constexpr uint32_t FNV_OFFSET = 2166136261u;
@@ -187,6 +221,7 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
 
 void SdCardFont::freeAll() {
   clearOverflow();
+  releaseOverflowStorage();
   clearPersistentCache();
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
     freeStyleAll(styles_[i]);
@@ -197,11 +232,14 @@ void SdCardFont::freeAll() {
 }
 
 void SdCardFont::clearOverflow() {
-  for (uint32_t i = 0; i < overflowCount_; i++) {
-    delete[] overflow_[i].bitmap;
-    overflow_[i].bitmap = nullptr;
-    overflow_[i].codepoint = 0;
+  if (overflow_) {
+    for (uint32_t i = 0; i < overflowCount_; i++) {
+      free(overflow_[i].bitmap);
+      overflow_[i].bitmap = nullptr;
+      overflow_[i].codepoint = 0;
+    }
   }
+  if (overflowIndex_) memset(overflowIndex_, 0, OVERFLOW_INDEX_SIZE * sizeof(uint16_t));
   overflowCount_ = 0;
   overflowNext_ = 0;
 }
@@ -1109,7 +1147,9 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 // --- Cache management ---
 
 void SdCardFont::clearCache() {
-  clearOverflow();
+  // Large overflow caches persist across renders (dropped on unload only);
+  // the small default ring keeps the original per-render reset.
+  if (!OVERFLOW_PERSISTS) clearOverflow();
   // Note: advance table is intentionally preserved here. It persists across
   // layout passes so repeated section indexing amortizes SD reads. Use
   // clearPersistentCache() to wipe it.
@@ -1427,15 +1467,14 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   if (!s.fullIntervals && !s.bmpIntervals) return nullptr;
 
   // Check overflow cache first (matching both codepoint and style)
-  for (uint32_t i = 0; i < self->overflowCount_; i++) {
-    if (self->overflow_[i].codepoint == codepoint && self->overflow_[i].styleIdx == styleIdx) {
-      return &self->overflow_[i].glyph;
-    }
-  }
+  const int32_t cached = self->overflowFind(codepoint, styleIdx);
+  if (cached >= 0) return &self->overflow_[cached].glyph;
 
   // Look up global glyph index via full intervals
   int32_t globalIdx = self->findGlobalGlyphIndex(s, codepoint);
   if (globalIdx < 0) return nullptr;
+
+  if (!self->ensureOverflowStorage()) return nullptr;
 
   // Pick overflow slot (ring buffer). Read into temporaries first so the
   // existing slot stays valid if SD I/O fails. Bookkeeping (count/next)
@@ -1465,27 +1504,28 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   // Read bitmap data into temporary (if any)
   uint8_t* tempBitmap = nullptr;
   if (tempGlyph.dataLength > 0) {
-    tempBitmap = new (std::nothrow) uint8_t[tempGlyph.dataLength];
+    tempBitmap = static_cast<uint8_t*>(overflowAlloc(tempGlyph.dataLength));
     if (!tempBitmap) {
       LOG_ERR("SDCF", "Overflow: failed to allocate %u bytes for U+%04X bitmap", tempGlyph.dataLength, codepoint);
       return nullptr;
     }
     if (!file.seekSet(s.bitmapFileOffset + tempGlyph.dataOffset)) {
       LOG_ERR("SDCF", "Overflow: failed to seek to bitmap for U+%04X", codepoint);
-      delete[] tempBitmap;
+      free(tempBitmap);
       file.close();
       return nullptr;
     }
     if (file.read(tempBitmap, tempGlyph.dataLength) != static_cast<int>(tempGlyph.dataLength)) {
       LOG_ERR("SDCF", "Overflow: failed to read bitmap for U+%04X", codepoint);
-      delete[] tempBitmap;
+      free(tempBitmap);
       return nullptr;
     }
   }
 
   // All reads succeeded — commit to slot and advance ring buffer
   if (wasAtCapacity) {
-    delete[] self->overflow_[slot].bitmap;
+    self->overflowIndexErase(slot);
+    free(self->overflow_[slot].bitmap);
   } else {
     self->overflowCount_++;
   }
@@ -1494,6 +1534,7 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   self->overflow_[slot].bitmap = tempBitmap;
   self->overflow_[slot].codepoint = codepoint;
   self->overflow_[slot].styleIdx = styleIdx;
+  self->overflowIndexInsert(slot);
 
   LOG_DBG("SDCF", "Overflow: loaded U+%04X style %u on demand (slot %u/%u)", codepoint, styleIdx, slot,
           OVERFLOW_CAPACITY);
@@ -1501,20 +1542,99 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   return &self->overflow_[slot].glyph;
 }
 
-bool SdCardFont::isOverflowGlyph(const EpdGlyph* glyph) const {
-  for (uint32_t i = 0; i < overflowCount_; i++) {
-    if (&overflow_[i].glyph == glyph) return true;
+// --- Overflow storage and hash index ---
+
+bool SdCardFont::ensureOverflowStorage() {
+  if (overflow_ && overflowIndex_) return true;
+  if (!overflow_) {
+    overflow_ = static_cast<OverflowEntry*>(overflowCalloc(OVERFLOW_CAPACITY, sizeof(OverflowEntry)));
   }
-  return false;
+  if (!overflowIndex_) {
+    overflowIndex_ = static_cast<uint16_t*>(overflowCalloc(OVERFLOW_INDEX_SIZE, sizeof(uint16_t)));
+  }
+  if (!overflow_ || !overflowIndex_) {
+    LOG_ERR("SDCF", "Overflow: failed to allocate cache for %u glyphs", OVERFLOW_CAPACITY);
+    releaseOverflowStorage();
+    return false;
+  }
+#ifdef SDCF_HAS_HEAP_CAPS
+  const bool inPsram = esp_ptr_external_ram(overflow_);
+#else
+  const bool inPsram = false;
+#endif
+  LOG_INF("SDCF", "Overflow cache: %u glyphs (%s)", OVERFLOW_CAPACITY, inPsram ? "PSRAM" : "internal RAM");
+  return true;
 }
 
-const uint8_t* SdCardFont::getOverflowBitmap(const EpdGlyph* glyph) const {
-  for (uint32_t i = 0; i < overflowCount_; i++) {
-    if (&overflow_[i].glyph == glyph) {
-      return overflow_[i].bitmap;
+void SdCardFont::releaseOverflowStorage() {
+  free(overflow_);
+  overflow_ = nullptr;
+  free(overflowIndex_);
+  overflowIndex_ = nullptr;
+  overflowCount_ = 0;
+  overflowNext_ = 0;
+}
+
+int32_t SdCardFont::overflowFind(uint32_t codepoint, uint8_t styleIdx) const {
+  if (!overflowIndex_ || overflowCount_ == 0) return -1;
+  constexpr uint32_t mask = OVERFLOW_INDEX_SIZE - 1;
+  for (uint32_t i = overflowHash(overflowKey(codepoint, styleIdx)) & mask;; i = (i + 1) & mask) {
+    const uint16_t v = overflowIndex_[i];
+    if (v == 0) return -1;
+    const OverflowEntry& e = overflow_[v - 1];
+    if (e.codepoint == codepoint && e.styleIdx == styleIdx) return static_cast<int32_t>(v - 1);
+  }
+}
+
+void SdCardFont::overflowIndexInsert(uint32_t slot) {
+  constexpr uint32_t mask = OVERFLOW_INDEX_SIZE - 1;
+  const OverflowEntry& e = overflow_[slot];
+  uint32_t i = overflowHash(overflowKey(e.codepoint, e.styleIdx)) & mask;
+  while (overflowIndex_[i] != 0) i = (i + 1) & mask;
+  overflowIndex_[i] = static_cast<uint16_t>(slot + 1);
+}
+
+void SdCardFont::overflowIndexErase(uint32_t slot) {
+  // Linear probing with backward-shift deletion (no tombstones), so lookups
+  // stay short no matter how many evictions the ring has done.
+  constexpr uint32_t mask = OVERFLOW_INDEX_SIZE - 1;
+  const OverflowEntry& e = overflow_[slot];
+  uint32_t j = overflowHash(overflowKey(e.codepoint, e.styleIdx)) & mask;
+  while (overflowIndex_[j] != slot + 1) {
+    if (overflowIndex_[j] == 0) return;  // not indexed
+    j = (j + 1) & mask;
+  }
+  overflowIndex_[j] = 0;
+  for (uint32_t k = (j + 1) & mask; overflowIndex_[k] != 0; k = (k + 1) & mask) {
+    const OverflowEntry& m = overflow_[overflowIndex_[k] - 1];
+    const uint32_t home = overflowHash(overflowKey(m.codepoint, m.styleIdx)) & mask;
+    // Leave the entry if its home bucket lies cyclically in (j, k].
+    const bool stays = (j <= k) ? (j < home && home <= k) : (j < home || home <= k);
+    if (!stays) {
+      overflowIndex_[j] = overflowIndex_[k];
+      overflowIndex_[k] = 0;
+      j = k;
     }
   }
-  return nullptr;
+}
+
+const SdCardFont::OverflowEntry* SdCardFont::overflowEntryFor(const EpdGlyph* glyph) const {
+  if (!overflow_ || !glyph) return nullptr;
+  const auto base = reinterpret_cast<uintptr_t>(overflow_);
+  const auto p = reinterpret_cast<uintptr_t>(glyph);
+  if (p < base) return nullptr;
+  const uintptr_t off = p - base;
+  if (off % sizeof(OverflowEntry) != offsetof(OverflowEntry, glyph)) return nullptr;
+  const uintptr_t idx = off / sizeof(OverflowEntry);
+  if (idx >= overflowCount_) return nullptr;
+  return &overflow_[idx];
+}
+
+bool SdCardFont::isOverflowGlyph(const EpdGlyph* glyph) const { return overflowEntryFor(glyph) != nullptr; }
+
+const uint8_t* SdCardFont::getOverflowBitmap(const EpdGlyph* glyph) const {
+  const OverflowEntry* e = overflowEntryFor(glyph);
+  return e ? e->bitmap : nullptr;
 }
 
 SdCardFont* SdCardFont::fromMissCtx(void* ctx) { return static_cast<OverflowContext*>(ctx)->self; }
