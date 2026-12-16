@@ -212,6 +212,37 @@ int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const Epd
   return fontId;
 }
 
+const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, const int resolvedFontId) const {
+  int fallbackId = -1;
+  if (resolvedFontId != requestedFontId) {
+    fallbackId = requestedFontId;
+  } else if (sdCardFonts_.count(resolvedFontId) > 0) {
+    const auto cached = glyphFallbackCache_.find(resolvedFontId);
+    if (cached != glyphFallbackCache_.end()) {
+      fallbackId = cached->second;
+    } else {
+      const auto self = fontMap.find(resolvedFontId);
+      const EpdFontData* selfData = self != fontMap.end() ? self->second.getData(EpdFontFamily::REGULAR) : nullptr;
+      if (selfData) {
+        const int target = selfData->ascender;
+        int bestDiff = 1 << 30;
+        for (const auto& entry : fontMap) {
+          if (sdCardFonts_.count(entry.first) > 0) continue;
+          const EpdFontData* d = entry.second.getData(EpdFontFamily::REGULAR);
+          if (!d) continue;
+          const int diff = std::abs(static_cast<int>(d->ascender) - target);
+          if (diff < bestDiff) bestDiff = diff, fallbackId = entry.first;
+        }
+      }
+      glyphFallbackCache_[resolvedFontId] = fallbackId;
+      LOG_INF("GFX", "Glyph fallback for SD font %d: font %d", resolvedFontId, fallbackId);
+    }
+  }
+  if (fallbackId < 0 || fallbackId == resolvedFontId) return nullptr;
+  const auto it = fontMap.find(fallbackId);
+  return it != fontMap.end() ? &it->second : nullptr;
+}
+
 // Translate logical (x,y) coordinates to physical panel coordinates based on current orientation
 // This should always be inlined for better performance
 static inline void rotateCoordinates(const GfxRenderer::Orientation orientation, const int x, const int y, int* phyX,
@@ -599,6 +630,8 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   const char* textCursor = renderedText;
   uint32_t cp;
   uint32_t prevCp = 0;
+  const EpdFontFamily* glyphFallback = nullptr;
+  bool glyphFallbackResolved = false;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&textCursor)))) {
     // RTL vowel marks (Hebrew niqqud, Arabic harakat) ride the combining-mark
     // path: zero-advance overlays on the preceding base glyph (applyBidiVisual
@@ -630,6 +663,19 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     }
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
+    const EpdFontFamily* drawFont = &font;
+    if (!glyph && !font.hasCodepoint(cp, style)) {
+      if (!glyphFallbackResolved) {
+        glyphFallback = glyphFallbackFor(fontId, resolvedFontId);
+        glyphFallbackResolved = true;
+      }
+      if (glyphFallback) {
+        if (const EpdGlyph* fb = glyphFallback->getGlyph(cp, style)) {
+          glyph = fb;
+          drawFont = glyphFallback;
+        }
+      }
+    }
 
     lastBaseLeft = glyph ? glyph->left : 0;
     lastBaseWidth = glyph ? glyph->width : 0;
@@ -645,9 +691,9 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
 
     if (isSupSub) {
       // yPos already carries the vertical offset applied by TextBlock::render().
-      renderCharScaled(*this, renderMode, font, cp, lastBaseX, yPos, black, style);
+      renderCharScaled(*this, renderMode, *drawFont, cp, lastBaseX, yPos, black, style);
     } else {
-      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, lastBaseX, yPos, black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, *drawFont, cp, lastBaseX, yPos, black, style);
     }
     prevCp = cp;
   }
@@ -1984,6 +2030,9 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
       int32_t advFP = sdIt->second->getAdvance(cp, styleIdx);
       if (advFP == 0 && !utf8IsCombiningMark(cp)) {
         const EpdGlyph* glyph = font.getGlyph(cp, style);
+        if (!glyph && !font.hasCodepoint(cp, style)) {
+          if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
+        }
         advFP = glyph ? glyph->advanceX : 0;
       }
       widthFP += isSupSub ? (advFP + 1) / 2 : advFP;
@@ -2020,6 +2069,9 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
     }
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
+    if (!glyph && !font.hasCodepoint(cp, style)) {
+      if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
+    }
     prevAdvanceFP = glyph ? glyph->advanceX : 0;
     if ((style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0) {
       prevAdvanceFP = (prevAdvanceFP + 1) / 2;

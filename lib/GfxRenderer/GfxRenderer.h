@@ -96,6 +96,14 @@ class GfxRenderer {
   // app-level SD font setup when an SD family is loaded. See resolveTextFontId().
   std::map<int, int> fallbackFontMap_;
 
+  // Per-glyph fallback: when the font a string is drawn with lacks a single
+  // codepoint (e.g. a CJK-only SD font without ':' or '…'), that glyph is drawn
+  // and measured with this family instead. For a string redirected to an SD
+  // font by resolveTextFontId, it is the requested (built-in) font; for an SD
+  // font used directly, the built-in font closest in ascender (cached here).
+  mutable std::map<int, int> glyphFallbackCache_;
+  const EpdFontFamily* glyphFallbackFor(int requestedFontId, int resolvedFontId) const;
+
   // If `text` contains a CJK codepoint that `fontId` cannot render and `fontId`
   // has a registered fallback, returns the fallback id; otherwise returns
   // fontId unchanged. The whole string is routed as a unit so each draw/measure
@@ -121,10 +129,24 @@ class GfxRenderer {
       : display(halDisplay), renderMode(BW), orientation(Portrait), fadingFix(false) {}
   ~GfxRenderer() { freeBwBufferChunks(); }
 
-  static constexpr int VIEWABLE_MARGIN_TOP = 9;
-  static constexpr int VIEWABLE_MARGIN_RIGHT = 3;
-  static constexpr int VIEWABLE_MARGIN_BOTTOM = 3;
-  static constexpr int VIEWABLE_MARGIN_LEFT = 3;
+  // Panel pixels hidden by the bezel, in Portrait terms. Per board via build
+  // flags (e.g. the LilyGo T5S3 panel sits off-centre under its bezel).
+#ifndef GFX_VIEWABLE_MARGIN_TOP
+#define GFX_VIEWABLE_MARGIN_TOP 9
+#endif
+#ifndef GFX_VIEWABLE_MARGIN_RIGHT
+#define GFX_VIEWABLE_MARGIN_RIGHT 3
+#endif
+#ifndef GFX_VIEWABLE_MARGIN_BOTTOM
+#define GFX_VIEWABLE_MARGIN_BOTTOM 3
+#endif
+#ifndef GFX_VIEWABLE_MARGIN_LEFT
+#define GFX_VIEWABLE_MARGIN_LEFT 3
+#endif
+  static constexpr int VIEWABLE_MARGIN_TOP = GFX_VIEWABLE_MARGIN_TOP;
+  static constexpr int VIEWABLE_MARGIN_RIGHT = GFX_VIEWABLE_MARGIN_RIGHT;
+  static constexpr int VIEWABLE_MARGIN_BOTTOM = GFX_VIEWABLE_MARGIN_BOTTOM;
+  static constexpr int VIEWABLE_MARGIN_LEFT = GFX_VIEWABLE_MARGIN_LEFT;
 
   // Setup
   void begin();  // must be called right after display.begin()
@@ -133,6 +155,7 @@ class GfxRenderer {
   // Coupled to avoid dangling SdCardFont* in sdCardFonts_ when callers free
   // the underlying SdCardFont and forget the SD-side unregister.
   void removeFont(int fontId) {
+    glyphFallbackCache_.clear();
     fontMap.erase(fontId);
     sdCardFonts_.erase(fontId);
     sdCardFontScales_.erase(fontId);
@@ -141,9 +164,13 @@ class GfxRenderer {
   FontCacheManager* getFontCacheManager() const { return fontCacheManager_; }
   bool isFontCacheScanning() const;
   const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
-  void registerSdCardFont(int fontId, SdCardFont* font) { sdCardFonts_[fontId] = font; }
+  void registerSdCardFont(int fontId, SdCardFont* font) {
+    glyphFallbackCache_.clear();
+    sdCardFonts_[fontId] = font;
+  }
   void unregisterSdCardFont(int fontId) { removeFont(fontId); }
   void clearSdCardFonts() {
+    glyphFallbackCache_.clear();
     sdCardFonts_.clear();
     sdCardFontScales_.clear();
   }
