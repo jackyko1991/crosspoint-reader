@@ -32,3 +32,6 @@ lib/EpdFont/scripts/output/
 /sdkconfig.*
 sdkconfig.sticky
 flake.*
+
+# Local font/toolchain workspace
+.pio-toolchain/
