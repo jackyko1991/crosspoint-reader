@@ -55,16 +55,42 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
   const bool swapFront = input.isNavDirectionSwapped();
   const auto prevButton = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
   const auto nextButton = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
+  const bool powerPageUp = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP &&
+                          input.wasReleased(MappedInputManager::Button::Power);
+  // T5S3's two extra buttons: same PAGE_UP short-click behavior as BOOT/Power.
+  // Edge-matched to usePress for the same reason as io48Turn below — IO48
+  // (Button::Down) aliases PageBack under NEXT_PREV sideButtonLayout (and
+  // PageForward under PREV_NEXT), so an unconditional wasReleased here would
+  // double-turn whenever that alias is active.
+  const bool io48PageUp = SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP &&
+                         (usePress ? input.wasPressed(MappedInputManager::Button::Down)
+                                   : input.wasReleased(MappedInputManager::Button::Down));
+  const bool homePageUp = SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP &&
+                          input.wasReleased(MappedInputManager::Button::Home);
   const bool prev =
-      tiltPrev ||
+      tiltPrev || powerPageUp || io48PageUp || homePageUp ||
       (usePress ? (input.wasPressed(MappedInputManager::Button::PageBack) || input.wasPressed(prevButton))
                 : (input.wasReleased(MappedInputManager::Button::PageBack) || input.wasReleased(prevButton)));
   const bool powerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
                          input.wasReleased(MappedInputManager::Button::Power);
+  // T5S3's two extra buttons: same PAGE_TURN short-click behavior as BOOT/Power.
+  // No-ops on boards without these settings/inputs (fields default to IGNORE;
+  // Button::Home resolves to false without a home key).
+  //
+  // IO48 IS physically Button::Down, which PageForward already maps to under
+  // PREV_NEXT (the default sideButtonLayout) — so this must fire on the exact
+  // same edge (usePress) as the PageForward check above. Using wasReleased
+  // unconditionally here double-turned: one page on PageForward's press edge,
+  // a second on this release edge, from the same single button press.
+  const bool io48Turn = SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
+                        (usePress ? input.wasPressed(MappedInputManager::Button::Down)
+                                  : input.wasReleased(MappedInputManager::Button::Down));
+  const bool homeTurn = SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
+                        input.wasReleased(MappedInputManager::Button::Home);
   const bool next = tiltNext || (usePress ? (input.wasPressed(MappedInputManager::Button::PageForward) || powerTurn ||
-                                             input.wasPressed(nextButton))
+                                             io48Turn || homeTurn || input.wasPressed(nextButton))
                                           : (input.wasReleased(MappedInputManager::Button::PageForward) || powerTurn ||
-                                             input.wasReleased(nextButton)));
+                                             io48Turn || homeTurn || input.wasReleased(nextButton)));
   return {prev, next, tiltPrev || tiltNext};
 }
 

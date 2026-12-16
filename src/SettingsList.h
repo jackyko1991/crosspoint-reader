@@ -207,6 +207,28 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_RIGHT] = StrId::STR_DIR_RIGHT;
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_LEFT] = StrId::STR_DIR_LEFT;
 
+    // The LilyGo T5S3 has no dedicated power button — BOOT (GPIO0) fills that
+    // role in BoardConfig's input wiring — so the setting is labeled accordingly
+    // on that build only. Other boards keep the original "power button" label.
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+    constexpr StrId shortPwrBtnLabel = StrId::STR_SHORT_BOOT_BTN;
+#else
+    constexpr StrId shortPwrBtnLabel = StrId::STR_SHORT_PWR_BTN;
+#endif
+
+    // This list is intentionally the SAME on every board, in an order that
+    // exactly matches CrossPointSettings::SHORT_PWRBTN's declaration — the
+    // selected option is persisted by its position in this vector (see the
+    // enum's comment), so a board-conditional list would make the same saved
+    // number mean different things depending which board wrote it. PAGE_UP
+    // and FRONT_LIGHT are inert on boards without the relevant hardware
+    // (X3/X4 already have dedicated side Up/Down buttons; FRONT_LIGHT
+    // no-ops via HalDisplay::hasFrontlight()), so showing them everywhere is
+    // harmless, just unused there.
+    const std::vector<StrId> shortBtnOptions = {StrId::STR_IGNORE,        StrId::STR_SLEEP,     StrId::STR_PAGE_UP,
+                                                StrId::STR_PAGE_TURN,     StrId::STR_FORCE_REFRESH,
+                                                StrId::STR_FOOTNOTES,     StrId::STR_FRONT_LIGHT};
+
     std::vector<SettingInfo> v = {
         // --- Display ---
         SettingInfo::Enum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen, std::move(sleepScreenValues),
@@ -298,10 +320,16 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         SettingInfo::Enum(StrId::STR_LONG_PRESS_MENU, &CrossPointSettings::longPressMenuFunction,
                           {StrId::STR_KOSYNC, StrId::STR_DISABLED, StrId::STR_BOOKMARK_OPTION, StrId::STR_DICTIONARY},
                           "longPressMenuFunction", StrId::STR_CAT_CONTROLS),
-        SettingInfo::Enum(
-            StrId::STR_SHORT_PWR_BTN, &CrossPointSettings::shortPwrBtn,
-            {StrId::STR_IGNORE, StrId::STR_SLEEP, StrId::STR_PAGE_TURN, StrId::STR_FORCE_REFRESH, StrId::STR_FOOTNOTES},
-            "shortPwrBtn", StrId::STR_CAT_CONTROLS),
+        SettingInfo::Enum(shortPwrBtnLabel, &CrossPointSettings::shortPwrBtn, shortBtnOptions, "shortPwrBtn",
+                          StrId::STR_CAT_CONTROLS),
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+        // T5S3-only: its two extra buttons (PCA9535 "IO48" user button, GT911
+        // home key) get the same short-click action picker as BOOT/Power.
+        SettingInfo::Enum(StrId::STR_SHORT_IO48_BTN, &CrossPointSettings::shortIo48Btn, shortBtnOptions,
+                          "shortIo48Btn", StrId::STR_CAT_CONTROLS),
+        SettingInfo::Enum(StrId::STR_SHORT_HOME_BTN, &CrossPointSettings::shortHomeBtn, shortBtnOptions,
+                          "shortHomeBtn", StrId::STR_CAT_CONTROLS),
+#endif
         SettingInfo::Toggle(StrId::STR_PWR_BTN_FOOTNOTE_BACK, &CrossPointSettings::pwrBtnFootnoteBack,
                             "pwrBtnFootnoteBack", StrId::STR_CAT_CONTROLS),
         SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
@@ -412,7 +440,7 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
     if (halTiltSensor.isAvailable()) {
       // Insert after the short power button setting (end of Controls section)
       for (auto it = v.begin(); it != v.end(); ++it) {
-        if (it->nameId == StrId::STR_SHORT_PWR_BTN) {
+        if (it->nameId == shortPwrBtnLabel) {
           v.insert(it + 1, SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
                                              {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED},
                                              "tiltPageTurn", StrId::STR_CAT_CONTROLS));

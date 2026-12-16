@@ -128,8 +128,23 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     REFRESH_FREQUENCY_COUNT
   };
 
-  // Short power button press actions
-  enum SHORT_PWRBTN { IGNORE = 0, SLEEP = 1, PAGE_TURN = 2, FORCE_REFRESH = 3, FOOTNOTES = 4, SHORT_PWRBTN_COUNT };
+  // Short power/IO48/Home button press actions. Persisted in settings.json BY
+  // POSITION in SettingsList.h's option vector (see SettingsActivity.cpp's
+  // `enumValues[value]` / `(currentValue + 1) % enumValues.size()`), same
+  // convention as longPressMenuFunction below — so this enum's declaration
+  // order must always match the displayed option order exactly, on every
+  // board (a board-conditional option list would make the same stored number
+  // mean different things depending which board wrote it).
+  enum SHORT_PWRBTN {
+    IGNORE = 0,
+    SLEEP = 1,
+    PAGE_UP = 2,      // backward/prev
+    PAGE_TURN = 3,    // forward/next
+    FORCE_REFRESH = 4,
+    FOOTNOTES = 5,
+    FRONT_LIGHT = 6,
+    SHORT_PWRBTN_COUNT
+  };
 
   // Long-press Confirm action while reading an EPUB. The setting cycles through these values.
   // Persisted in settings.json by index: any new function (e.g. dictionary, bookmark) MUST use a
@@ -203,6 +218,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t textAntiAliasing = 1;
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
+  // Short-click behaviour for the T5S3's two extra buttons (PCA9535 "IO48"
+  // user button and the GT911 capacitive home key). Unused on other boards.
+  uint8_t shortIo48Btn = IGNORE;
+  uint8_t shortHomeBtn = IGNORE;
   // EPUB reading orientation settings
   // 0 = portrait (default), 1 = landscape clockwise, 2 = inverted, 3 = landscape counter-clockwise
   uint8_t orientation = PORTRAIT;

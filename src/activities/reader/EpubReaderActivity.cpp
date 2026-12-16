@@ -577,10 +577,18 @@ void EpubReaderActivity::loop() {
 
   // auto [prevTriggered, nextTriggered] = ReaderUtils::detectPageTurn(mappedInput);
 
-  // Handle short power button press for footnotes
-  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES &&
+  // Handle short power button press for footnotes. The Down guard on the Power
+  // path avoids misfiring during the Power+Down screenshot chord (see main.cpp);
+  // T5S3's IO48 button (which Down IS, physically) and Home key have no such
+  // chord, so they trigger on their own release with no guard needed.
+  const bool footnotesIo48 = SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES &&
+                             mappedInput.wasReleased(MappedInputManager::Button::Down);
+  const bool footnotesHome = SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES &&
+                             mappedInput.wasReleased(MappedInputManager::Button::Home);
+  if ((SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES &&
       mappedInput.wasReleased(MappedInputManager::Button::Power) &&
-      !mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+      !mappedInput.wasReleased(MappedInputManager::Button::Down)) ||
+      footnotesIo48 || footnotesHome) {
     if (footnoteDepth > 0) {
       restoreSavedPosition();
     } else {

@@ -45,6 +45,13 @@ class HalPowerManager {
   // Get battery percentage (range 0-100)
   uint16_t getBatteryPercentage() const;
 
+  // Disconnects the battery from the system rail via the charger IC (see
+  // BatteryMonitor::requestShutdown()) — an actual power-off, not deep sleep.
+  // Only the physical power button (wired to the charger's hardware wake
+  // pin) or plugging in USB brings the board back; nothing here does.
+  // Returns false on boards without a charger IC, or while USB is connected.
+  bool requestShutdown() const;
+
   // RAII helper class to manage power saving locks
   // Usage: create an instance of Lock in a scope to disable power saving, for example when running a task that needs
   // full performance. When the Lock instance is destroyed (goes out of scope), power saving will be re-enabled.

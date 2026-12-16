@@ -21,7 +21,11 @@ class MappedInputManager {
     ScreenLeft,
     ScreenRight,
     ScreenUp,
-    ScreenDown
+    ScreenDown,
+    // Capacitive front-panel home key (T5S3's GT911 touch controller). Not
+    // backed by a BTN_* index like the other buttons, so it bypasses
+    // mapButton() — see wasPressed()/wasReleased(). False on boards without one.
+    Home,
   };
   enum class SwipeDir { None, Left, Right, Up, Down };
 

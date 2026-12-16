@@ -17,6 +17,7 @@ void HalDisplay::begin(bool seamless) {
   }
 
   einkDisplay.begin();
+  frontlight_.begin();  // No-op on boards without a frontlight (see FrontlightManager::present()).
 
   if (seamless) {
     // Defuse the SDK's X3 _x3InitialFullSyncsRemaining counter (no-op on X4)

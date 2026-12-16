@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <EInkDisplay.h>
+#include <FrontlightManager.h>
 
 class HalDisplay {
  public:
@@ -104,8 +105,19 @@ class HalDisplay {
   uint16_t getDisplayWidthBytes() const;
   uint32_t getBufferSize() const;
 
+  // Frontlight (backlight) control. Inert on boards without one (see
+  // FrontlightManager::present()), so always safe to call.
+  bool hasFrontlight() const { return frontlight_.present(); }
+  void setFrontlightBrightness(uint8_t percent) { frontlight_.setBrightness(percent); }
+  uint8_t getFrontlightBrightness() const { return frontlight_.brightness(); }
+  // Convenience: fully off / restore the brightness that was active before off().
+  void frontlightOff() { frontlight_.off(); }
+  void frontlightOn() { frontlight_.on(); }
+  bool isFrontlightOn() const { return frontlight_.brightness() > 0; }
+
  private:
   EInkDisplay einkDisplay;
+  FrontlightManager frontlight_;
 };
 
 extern HalDisplay display;

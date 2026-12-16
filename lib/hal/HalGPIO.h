@@ -82,6 +82,12 @@ class HalGPIO {
   bool wasTouchActivity() const;
   void setSharedConfirmPowerShortPressEmitsPower(bool enabled);
 
+  // Capacitive front-panel home key (T5S3's GT911 touch controller). False on
+  // boards without one. wasHomeKeyPressed() is the press edge; wasHomeKeyTapped()
+  // is the release edge of a press that didn't cross the long-press threshold.
+  bool wasHomeKeyPressed() const;
+  bool wasHomeKeyTapped() const;
+
   // Verify power button was held long enough after wakeup.
   // Returns true if verification succeeded, false if device should return to sleep.
   // Should only be called when wakeup reason is PowerButton.

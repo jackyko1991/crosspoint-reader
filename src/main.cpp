@@ -1,5 +1,8 @@
 #include <Arduino.h>
 #include <BoardConfig.h>
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+#include <BoardT5S3.h>
+#endif
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -29,6 +32,8 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "activities/util/FrontlightPopupActivity.h"
+#include "activities/util/ShutdownConfirmActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
@@ -278,6 +283,15 @@ void setup() {
 #if LOG_SERIAL_HAS_TX_TIMEOUT
   logSerial.setTxTimeoutMs(1);  // This is a load-bearing 1. Do not modify.
 #endif
+#endif
+
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+  // LilyGo T5 S3 board-support owns the shared I2C setup plus non-reader
+  // peripherals that can otherwise contend with SD/display pins. Also
+  // registers the PCA9535 "IO48" user-button hook that InputManager polls
+  // for BTN_DOWN — without this call the button is never configured as an
+  // input and its presses are never observed.
+  BoardT5S3::begin();
 #endif
 
   HalSystem::begin();
@@ -562,6 +576,20 @@ void loop() {
     return;
   }
 
+  // SLEEP via release edge: the hold-based trigger above requires BTN_POWER to
+  // still read isPressed() at the exact loop iteration that checks it, so a
+  // genuinely quick tap (press and release faster than one loop cadence) can
+  // release before that check ever sees it held. wasReleased() doesn't have
+  // that timing gap — it's latched from the edge, not sampled live — so add
+  // it as a safety net alongside the existing mechanism (harmless overlap:
+  // if the hold-based path already slept, this line never gets a chance to run).
+  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
+      mappedInputManager.wasReleased(MappedInputManager::Button::Power)) {
+    enterDeepSleep();
+    // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
+    return;
+  }
+
   // Refresh screen when power button is short-pressed with FORCE_REFRESH setting.
   if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
       mappedInputManager.wasReleased(MappedInputManager::Button::Power)) {
@@ -571,6 +599,72 @@ void loop() {
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     }
   }
+
+  // Frontlight brightness popup. Gated on hasFrontlight() so this stays inert
+  // on boards without one, consistent with FrontlightManager's own
+  // always-safe-to-construct design; FRONT_LIGHT is only offered in Settings
+  // on boards where it does something, but the runtime gate is unconditional
+  // in case a build without the UI check ever has this value set.
+  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FRONT_LIGHT &&
+      mappedInputManager.wasReleased(MappedInputManager::Button::Power) && display.hasFrontlight()) {
+    activityManager.pushActivity(std::make_unique<FrontlightPopupActivity>(renderer, mappedInputManager));
+  }
+
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+  // T5S3's two extra buttons get the same FORCE_REFRESH short-click action as
+  // BOOT/Power (see SETTINGS.shortIo48Btn / shortHomeBtn).
+  if (SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
+      mappedInputManager.wasReleased(MappedInputManager::Button::Down)) {
+    LOG_DBG("MAIN", "Manual screen refresh triggered (IO48)");
+    if (!activityManager.handleForcedRefresh()) {
+      RenderLock lock;
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    }
+  }
+  if (SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
+      mappedInputManager.wasReleased(MappedInputManager::Button::Home)) {
+    LOG_DBG("MAIN", "Manual screen refresh triggered (Home)");
+    if (!activityManager.handleForcedRefresh()) {
+      RenderLock lock;
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    }
+  }
+
+  // SLEEP for IO48/Home: unlike Power/BOOT (which reinterprets its own
+  // hold-to-sleep duration via getPowerButtonDuration()), these are tap-only
+  // buttons with no hold gesture of their own, so SLEEP dispatches directly.
+  if ((SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
+       mappedInputManager.wasReleased(MappedInputManager::Button::Down)) ||
+      (SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
+       mappedInputManager.wasReleased(MappedInputManager::Button::Home))) {
+    enterDeepSleep();
+    // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
+    return;
+  }
+
+  if (((SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::FRONT_LIGHT &&
+       mappedInputManager.wasReleased(MappedInputManager::Button::Down)) ||
+      (SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::FRONT_LIGHT &&
+       mappedInputManager.wasReleased(MappedInputManager::Button::Home))) &&
+      display.hasFrontlight()) {
+    activityManager.pushActivity(std::make_unique<FrontlightPopupActivity>(renderer, mappedInputManager));
+  }
+
+  // IO48 long-press (2s): confirm, then a real power-off (BQ25896 BATFET
+  // disconnect via HalPowerManager::requestShutdown()), not deep sleep.
+  // Fixed gesture (not a shortIo48Btn option) since it needs to coexist with
+  // whatever short-click action is already assigned to this button.
+  static constexpr unsigned long IO48_SHUTDOWN_HOLD_MS = 2000;
+  static bool io48ShutdownArmed = true;
+  if (mappedInputManager.isPressed(MappedInputManager::Button::Down)) {
+    if (io48ShutdownArmed && mappedInputManager.getHeldTime() >= IO48_SHUTDOWN_HOLD_MS) {
+      io48ShutdownArmed = false;  // fire once per hold, not every loop tick while still held
+      activityManager.pushActivity(std::make_unique<ShutdownConfirmActivity>(renderer, mappedInputManager));
+    }
+  } else {
+    io48ShutdownArmed = true;
+  }
+#endif
 
   // Refresh the battery icon when USB is plugged or unplugged.
   // Placed after sleep guards so we never queue a render that won't be processed.

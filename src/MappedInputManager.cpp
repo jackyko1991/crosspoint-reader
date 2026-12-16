@@ -110,6 +110,10 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
     case Button::ScreenUp:
     case Button::ScreenDown:
       return mapButton(mapScreenDirection(button), fn);
+    case Button::Home:
+      // Not backed by a BTN_* index — wasPressed()/wasReleased() special-case
+      // Home before reaching mapButton(); isPressed(Home) is not supported.
+      return false;
   }
 
   return false;
@@ -311,11 +315,13 @@ bool MappedInputManager::wasHomeGesture() const {
 
 bool MappedInputManager::wasPressed(const Button button) const {
   if (button == Button::Back && wasBackGesture()) return true;
+  if (button == Button::Home) return gpio.wasHomeKeyPressed();
   return mapButton(button, &HalGPIO::wasPressed);
 }
 
 bool MappedInputManager::wasReleased(const Button button) const {
   if (button == Button::Back && wasBackGesture()) return true;
+  if (button == Button::Home) return gpio.wasHomeKeyTapped();
   return mapButton(button, &HalGPIO::wasReleased);
 }
 
