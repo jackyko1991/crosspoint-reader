@@ -37,6 +37,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
+#include "util/BatteryLog.h"
 #include "util/ButtonNavigator.h"
 #include "util/DisplayCalibration.h"
 #include <BatteryMonitor.h>
@@ -194,7 +195,15 @@ static bool loadSleepFrameBuffer() {
 }
 
 // Enter deep sleep mode
+#ifndef IDLE_LIGHT_SLEEP
+#define IDLE_LIGHT_SLEEP 0
+#endif
+#ifndef IDLE_LIGHT_SLEEP_AB_MIN
+#define IDLE_LIGHT_SLEEP_AB_MIN 0
+#endif
+
 void enterDeepSleep(bool fromTimeout = false) {
+  BatteryLog::flush();
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -323,7 +332,11 @@ void setup() {
   halTiltSensor.begin();
   halClock.begin();
 
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+  LOG_INF("MAIN", "Hardware detect: LilyGo T5S3");
+#else
   LOG_INF("MAIN", "Hardware detect: %s", gpio.deviceIsX3() ? "X3" : "X4");
+#endif
 
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
@@ -519,6 +532,21 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd == "INKBOX") {
+        // Bounding box of black pixels in logical (rotated) coordinates.
+        RenderLock lock;
+        const int W = renderer.getScreenWidth(), H = renderer.getScreenHeight();
+        int x0 = W, x1 = -1, y0 = H, y1 = -1;
+        for (int y = 0; y < H; ++y)
+          for (int x = 0; x < W; ++x)
+            if (renderer.readPixel(x, y)) {
+              x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+            }
+        logSerial.printf("[INK] screen %dx%d ink x=%d..%d (left gap %d, right gap %d) y=%d..%d\n", W, H, x0, x1, x0,
+                         W - 1 - x1, y0, y1);
+      } else if (cmd == "BATTLOG") {
+        BatteryLog::flush();
+        BatteryLog::dump(logSerial);
       } else if (cmd == "BATTERY") {
         static const BatteryMonitor battery;
         logSerial.printf("[BATT] ui percent=%u usb=%d charging=%d\n", powerManager.getBatteryPercentage(),
@@ -534,6 +562,7 @@ void loop() {
         int w = 0, h = 0;
         if (sscanf(cmd.c_str() + 14, "%159s %d %d", path, &w, &h) == 3 && w > 0 && h > 0) {
           RenderLock lock;
+          HalPowerManager::Lock cpuLock;  // full CPU clock, as during a real render
           runBookImageCalibration(renderer, path, w, h, cmd.endsWith(" Q"));
         }
       } else if (cmd.startsWith("CALIBRATE")) {
@@ -550,6 +579,8 @@ void loop() {
       activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
+    powerManager.setLightSleepAllowed(false);
+    BatteryLog::noteActivity();
   }
 
   // Let wake continue as soon as its hold has been verified. The release can
@@ -705,6 +736,14 @@ void loop() {
     activityManager.requestUpdate();
   }
 
+  {
+    uint8_t f = 0;
+    if (gpio.isUsbConnected()) f |= BatteryLog::FLAG_USB;
+    if (powerManager.lightSleepAllowed()) f |= BatteryLog::FLAG_LIGHT_SLEEP;
+    if (display.isFrontlightOn()) f |= BatteryLog::FLAG_FRONTLIGHT;
+    BatteryLog::tick(f);
+  }
+
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
@@ -727,6 +766,19 @@ void loop() {
     if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
+#if IDLE_LIGHT_SLEEP
+      // Automatic light sleep between loop ticks: the chip sleeps during
+      // delay() and wakes on the next timer tick, so input polling continues.
+      // Not while USB is attached (USB serial drops in light sleep, and the
+      // battery is charging anyway), the front light is on (its PWM stops),
+      // or a render is in flight.
+      bool sleepOk = !gpio.isUsbConnected() && !display.isFrontlightOn() && !RenderLock::peek();
+#if IDLE_LIGHT_SLEEP_AB_MIN > 0
+      // A/B power test: alternate light sleep on/off every N minutes on battery.
+      if ((millis() / (IDLE_LIGHT_SLEEP_AB_MIN * 60000UL)) % 2 == 1) sleepOk = false;
+#endif
+      powerManager.setLightSleepAllowed(sleepOk);
+#endif
       delay(50);
     } else {
       // Short delay to prevent tight loop while still being responsive

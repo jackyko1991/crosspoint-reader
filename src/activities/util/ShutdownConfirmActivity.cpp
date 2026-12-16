@@ -6,6 +6,7 @@
 #include <I18n.h>
 
 #include "fontIds.h"
+#include "util/BatteryLog.h"
 
 ShutdownConfirmActivity::ShutdownConfirmActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : Activity("ShutdownConfirm", renderer, mappedInput) {}
@@ -63,6 +64,7 @@ void ShutdownConfirmActivity::render(RenderLock&& lock) {
     // The message above is now physically on the panel. If requestShutdown()
     // actually cuts power, everything past this point simply never executes —
     // that's fine, the panel keeps showing what it last displayed.
+    BatteryLog::flush();
     if (!powerManager.requestShutdown()) {
       state_ = State::Refused;
       requestUpdate(true);

@@ -20,6 +20,54 @@ void HalPowerManager::begin() {
   normalFreq = getCpuFrequencyMhz();
   modeMutex = xSemaphoreCreateMutex();
   assert(modeMutex != nullptr);
+#if CONFIG_PM_ENABLE
+  // Start fully awake at full speed; idle handling releases the locks.
+  if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "cpu_max", &cpuMaxLock_) == ESP_OK &&
+      esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "no_sleep", &noSleepLock_) == ESP_OK) {
+    esp_pm_lock_acquire(cpuMaxLock_);
+    cpuMaxHeld_ = true;
+    esp_pm_lock_acquire(noSleepLock_);
+    noSleepHeld_ = true;
+    esp_pm_config_t cfg = {};
+    cfg.max_freq_mhz = normalFreq;
+    cfg.min_freq_mhz = LOW_POWER_FREQ;
+    cfg.light_sleep_enable = true;
+    const esp_err_t err = esp_pm_configure(&cfg);
+    pmConfigured_ = (err == ESP_OK);
+    LOG_INF("PWR", "PM configured: %d-%d MHz, light sleep %s (%d)", LOW_POWER_FREQ, normalFreq,
+            pmConfigured_ ? "available" : "unavailable", err);
+  } else {
+    LOG_ERR("PWR", "PM lock creation failed");
+  }
+#endif
+}
+
+bool HalPowerManager::setLightSleepAllowed(bool allowed) {
+#if CONFIG_PM_ENABLE
+  if (!pmConfigured_ || noSleepLock_ == nullptr) return false;
+  if (allowed && (currentLockMode != None || WiFi.getMode() != WIFI_MODE_NULL)) allowed = false;
+  if (allowed) {
+    if (noSleepHeld_.exchange(false)) {
+      esp_pm_lock_release(noSleepLock_);
+      LOG_DBG("PWR", "Light sleep allowed");
+    }
+  } else if (!noSleepHeld_.exchange(true)) {
+    esp_pm_lock_acquire(noSleepLock_);
+    LOG_DBG("PWR", "Light sleep blocked");
+  }
+  return allowed;
+#else
+  (void)allowed;
+  return false;
+#endif
+}
+
+bool HalPowerManager::lightSleepAllowed() const {
+#if CONFIG_PM_ENABLE
+  return pmConfigured_ && !noSleepHeld_.load();
+#else
+  return false;
+#endif
 }
 
 void HalPowerManager::setPowerSaving(bool enabled) {
@@ -36,6 +84,25 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   // Note: We don't use mutex here to avoid too much overhead,
   // it's not very important if we read a slightly stale value for currentLockMode
   const LockMode mode = currentLockMode;
+
+#if CONFIG_PM_ENABLE
+  if (pmConfigured_) {
+    if (mode == None && enabled) {
+      if (cpuMaxHeld_.exchange(false)) {
+        esp_pm_lock_release(cpuMaxLock_);
+        LOG_DBG("PWR", "Going to low-power mode");
+      }
+      isLowPower = true;
+    } else if (!enabled || mode != None) {
+      if (!cpuMaxHeld_.exchange(true)) {
+        esp_pm_lock_acquire(cpuMaxLock_);
+        LOG_DBG("PWR", "Restoring normal CPU frequency");
+      }
+      isLowPower = false;
+    }
+    return;
+  }
+#endif
 
   if (mode == None && enabled && !isLowPower) {
     LOG_DBG("PWR", "Going to low-power mode");
@@ -134,8 +201,10 @@ HalPowerManager::Lock::Lock() {
   }
   xSemaphoreGive(powerManager.modeMutex);
   if (valid) {
-    // Immediately restore normal CPU frequency if currently in low-power mode
+    // Immediately restore normal CPU frequency if currently in low-power mode,
+    // and keep the chip awake (no light sleep) for the locked work.
     powerManager.setPowerSaving(false);
+    powerManager.setLightSleepAllowed(false);
   }
 }
 
