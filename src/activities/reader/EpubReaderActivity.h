@@ -3,6 +3,7 @@
 #include <Epub/FootnoteEntry.h>
 #include <Epub/Section.h>
 
+#include <atomic>
 #include <optional>
 
 #include "BookmarkEntry.h"
@@ -62,6 +63,13 @@ class EpubReaderActivity final : public Activity {
   int idlePrewarmSpine = -1;
   int idlePrewarmPage = -1;
   unsigned long lastRenderCompleteMs = 0;
+  // Deferred true-gray pass: the fast B/W page is shown first (with a
+  // "Loading" badge); the multi-level refresh only starts once no input has
+  // arrived for READER_GRAY_IDLE_MS, so the next page turn never waits on it.
+  std::atomic<uint32_t> lastInputMs{0};
+  std::atomic<bool> grayPending{false};
+  std::atomic<bool> grayOnlyRequested{false};
+  bool grayOnlyRender = false;  // render task only
   bool bookmarkRemoved = false;  // true when last toggle removed (controls popup text)
   std::vector<BookmarkEntry> cachedBookmarks;
   // Tracks whether this book is currently removed from Recent Books by the

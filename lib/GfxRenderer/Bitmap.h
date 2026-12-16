@@ -68,6 +68,9 @@ class Bitmap {
   ~Bitmap();
   BmpReaderError parseHeaders();
   BmpReaderError readNextRow(uint8_t* data, uint8_t* rowBuffer) const;
+  // Next row as raw 8-bit luminance per pixel (0 black .. 255 white), no
+  // quantization or dithering. `gray` must hold getWidth() bytes.
+  BmpReaderError readNextRowGray(uint8_t* gray, uint8_t* rowBuffer) const;
   BmpReaderError rewindToData() const;
   int getWidth() const { return width; }
   int getHeight() const { return height; }

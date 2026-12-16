@@ -216,6 +216,24 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Text rendering settings
   uint8_t extraParagraphSpacing = 1;
   uint8_t textAntiAliasing = 1;
+  // Panels with true multi-level gray (LilyGo T5S3): after the fast B/W refresh,
+  // redraw the page in real gray (anti-aliased text, 16-level images).
+  uint8_t trueGrayRendering = 1;
+  // Gray text darkness for true gray rendering (persisted by index).
+  enum TEXT_DARKNESS { DARKNESS_SOFT = 0, DARKNESS_MEDIUM = 1, DARKNESS_DARK = 2, TEXT_DARKNESS_COUNT };
+  uint8_t textDarkness = DARKNESS_MEDIUM;
+  // Glyph weight in B/W rendering for 2-bit fonts (persisted by index).
+  enum TEXT_WEIGHT { WEIGHT_THIN = 0, WEIGHT_REGULAR = 1, WEIGHT_BOLD = 2, TEXT_WEIGHT_COUNT };
+  uint8_t textWeight = WEIGHT_REGULAR;
+  // Dark/light gray levels for anti-aliased glyph edges (0 black .. 255 white).
+  void textGrayLevels(uint8_t& dark, uint8_t& light) const {
+    static constexpr uint8_t kLevels[TEXT_DARKNESS_COUNT][2] = {{85, 170}, {50, 150}, {20, 120}};
+    const uint8_t i = textDarkness < TEXT_DARKNESS_COUNT ? textDarkness : DARKNESS_MEDIUM;
+    dark = kLevels[i][0];
+    light = kLevels[i][1];
+  }
+  // 2-bit glyph threshold for B/W: thin = core only, regular = drop light edges, bold = all edges.
+  uint8_t textBwThreshold() const { return textWeight == WEIGHT_THIN ? 1 : (textWeight == WEIGHT_BOLD ? 3 : 2); }
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
   // Short-click behaviour for the T5S3's two extra buttons (PCA9535 "IO48"

@@ -297,6 +297,15 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
                             StrId::STR_CAT_READER)
             .withTextSettings(),
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+        SettingInfo::Toggle(StrId::STR_TRUE_GRAY, &CrossPointSettings::trueGrayRendering, "trueGrayRendering",
+                            StrId::STR_CAT_DISPLAY),
+        SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
+                          {StrId::STR_SOFT, StrId::STR_MEDIUM, StrId::STR_DARK}, "textDarkness",
+                          StrId::STR_CAT_DISPLAY),
+        SettingInfo::Enum(StrId::STR_TEXT_WEIGHT, &CrossPointSettings::textWeight,
+                          {StrId::STR_THIN, StrId::STR_REGULAR, StrId::STR_BOLD}, "textWeight", StrId::STR_CAT_DISPLAY),
+#endif
         SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
                           {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS},
                           "imageRendering", StrId::STR_CAT_READER),

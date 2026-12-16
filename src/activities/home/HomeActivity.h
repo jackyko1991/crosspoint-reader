@@ -1,10 +1,23 @@
 #pragma once
+#include <atomic>
 #include <functional>
 #include <vector>
 
 #include "./FileBrowserActivity.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+
+// Grayscale home screen cover: 4-level gray thumbnails refreshed in the cover
+// tile only. Enabled per board in platformio build_flags.
+#ifndef HOME_GRAYSCALE
+#define HOME_GRAYSCALE 0
+#endif
+
+// The true-gray pass (~1.5 s panel refresh, not interruptible) only starts
+// once the screen has been free of input for this long, so taps stay snappy.
+#ifndef HOME_GRAY_IDLE_MS
+#define HOME_GRAY_IDLE_MS 700
+#endif
 
 struct RecentBook;
 struct Rect;
@@ -21,6 +34,12 @@ class HomeActivity final : public Activity {
   // Home can be entered while Back is still held (e.g. leaving Settings with
   // Back): ignore that stale release until a fresh press is seen here.
   bool backPressSeen = false;
+  // Written by loop() (main task), read by render() (render task).
+  std::atomic<uint32_t> lastInputMs{0};
+  // True once the panel shows the true-gray version of the current content.
+  std::atomic<bool> grayDone{true};
+  // Next render should only run the gray pass (BW content is already shown).
+  std::atomic<bool> grayOnlyRequested{false};
   uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
   size_t coverBufferSize = 0;      // Bytes allocated to coverBuffer
   // Logical rect last passed to drawRecentBookCover. The cover snapshot only
@@ -67,6 +86,14 @@ class HomeActivity final : public Activity {
 
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
+  // Draws the whole home screen into the framebuffer in the current render mode.
+  void drawContent(bool& coverRenderedRef, bool& coverBufferStoredRef, bool& bufferRestored,
+                   const std::function<bool()>& storeCover);
+#if HOME_GRAYSCALE
+  bool renderGrayscalePasses();
+#endif
+  bool inputSince(uint32_t sinceMs) const;
+  void drawCoverLoadingBadge();
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);

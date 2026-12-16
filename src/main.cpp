@@ -38,6 +38,8 @@
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
 #include "util/ButtonNavigator.h"
+#include "util/DisplayCalibration.h"
+#include <BatteryMonitor.h>
 #include "util/ScreenshotUtil.h"
 
 GfxRenderer renderer(display);
@@ -309,6 +311,15 @@ void setup() {
 
   gpio.begin();
   powerManager.begin();
+#if defined(BATTERY_CAPACITY_MAH) && BATTERY_CAPACITY_MAH > 0
+  {
+    // The BQ27220 keeps its config in RAM and falls back to a 3000 mAh default
+    // after a cold reset, which makes the percentage read far too low. Two I2C
+    // reads when already configured.
+    static const BatteryMonitor battery;
+    battery.configureGaugeCapacity(BATTERY_CAPACITY_MAH);
+  }
+#endif
   halTiltSensor.begin();
   halClock.begin();
 
@@ -487,6 +498,7 @@ void loop() {
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
 
   renderer.setFadingFix(SETTINGS.fadingFix);
+  renderer.setTextBwThreshold(SETTINGS.textBwThreshold());
 
   if (Serial && millis() - lastMemPrint >= 10000) {
     LOG_INF("MEM", "Free: %d bytes, Total: %d bytes, Min Free: %d bytes, MaxAlloc: %d bytes", ESP.getFreeHeap(),
@@ -507,6 +519,19 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd == "BATTERY") {
+        static const BatteryMonitor battery;
+        logSerial.printf("[BATT] ui percent=%u usb=%d charging=%d\n", powerManager.getBatteryPercentage(),
+                         gpio.isUsbConnected(), battery.isCharging());
+        battery.logDiagnostics();
+      } else if (cmd.startsWith("GAUGECAP ")) {
+        static const BatteryMonitor battery;
+        battery.configureGaugeCapacity(static_cast<uint16_t>(cmd.substring(9).toInt()));
+        battery.logDiagnostics();
+      } else if (cmd.startsWith("CALIBRATE")) {
+        // Developer display calibration screens (see util/DisplayCalibration.h).
+        RenderLock lock;
+        runDisplayCalibration(renderer, cmd.indexOf("TEXT") >= 0, cmd.endsWith(" Q"));
       }
     }
   }

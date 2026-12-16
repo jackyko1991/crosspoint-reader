@@ -26,9 +26,15 @@ class SdCardFont;
 // 0 = transparent, 1-16 = gray levels (white to black)
 enum Color : uint8_t { Clear = 0x00, White = 0x01, LightGray = 0x05, DarkGray = 0x0A, Black = 0x10 };
 
+#ifndef TEXT_2BIT_BW_THRESHOLD
+#define TEXT_2BIT_BW_THRESHOLD 3
+#endif
+
 class GfxRenderer {
  public:
-  enum RenderMode { BW, GRAYSCALE_LSB, GRAYSCALE_MSB };
+  // GRAY8: draw into an 8-bit gray page buffer (true multi-level gray on panels
+  // that support it; see beginGray8/displayGray8Buffer).
+  enum RenderMode { BW, GRAYSCALE_LSB, GRAYSCALE_MSB, GRAY8 };
 
   // Logical screen orientation from the perspective of callers
   enum Orientation {
@@ -43,6 +49,12 @@ class GfxRenderer {
 
   HalDisplay& display;
   RenderMode renderMode;
+  bool grayscaleText = true;
+  uint8_t* gray8Buf_ = nullptr;  // panelWidth * panelHeight, physical orientation (PSRAM)
+  uint8_t gray8Map_[4] = {0, 85, 170, 255};
+  void drawBitmapGray8(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX,
+                       float cropY) const;
+  uint8_t textBwThreshold_ = TEXT_2BIT_BW_THRESHOLD;
   Orientation orientation;
   bool fadingFix;
   uint8_t* frameBuffer = nullptr;
@@ -278,6 +290,38 @@ class GfxRenderer {
 
   // Grayscale functions
   void setRenderMode(const RenderMode mode) { this->renderMode = mode; }
+  // When false, text is skipped in the grayscale plane passes (images still
+  // render gray) so text stays crisp B/W.
+  void setGrayscaleText(bool enabled) { grayscaleText = enabled; }
+  bool isGrayscaleText() const { return grayscaleText; }
+  // 2-bit glyph pixels darker than this raw level are drawn black in B/W mode
+  // (0 black, 1 dark gray, 2 light gray, 3 white). 3 = every non-white pixel
+  // (bolder); 2 = drop light-gray edge pixels (thinner, crisper strokes).
+  uint8_t textBwThreshold() const { return textBwThreshold_; }
+  void setTextBwThreshold(uint8_t t) { textBwThreshold_ = t; }
+  // Push the grayscale image for one LOGICAL rect with the panel's true
+  // multi-level waveform. Returns false if unsupported (use displayGrayBuffer).
+  bool displayGrayRegion(int x, int y, int w, int h) const;
+  // Push an 8-bit gray image (logical orientation, w*h, 0 black..255 white) at a
+  // LOGICAL position with the panel's multi-level waveform. False if unsupported.
+  bool displayGray8(int x, int y, int w, int h, const uint8_t* gray, bool quality) const;
+  // True if the framebuffer pixel at a LOGICAL position is black.
+  bool readPixel(int x, int y) const;
+
+  // --- True 8-bit gray page rendering ---
+  // The panel can show real gray levels (multi-level waveform). Draw a page a
+  // second time in GRAY8 mode after the fast B/W refresh: 2-bit glyph edges use
+  // the given dark/light gray values, bitmaps keep their full gray range.
+  bool supportsGray8() const;
+  // Allocates the page buffer if needed, clears it to white, enters GRAY8 mode.
+  bool beginGray8(uint8_t darkGray, uint8_t lightGray);
+  // Pushes the gray page with the multi-level waveform and returns to BW mode.
+  bool displayGray8Buffer(bool quality = false);
+  uint8_t gray8Level(uint8_t bmpVal) const { return gray8Map_[bmpVal & 3]; }
+  // Black text darkens (min), white text lightens (max) the gray page pixel.
+  void blendGray8Pixel(int x, int y, uint8_t gray, bool black) const;
+  void setGray8Pixel(int x, int y, uint8_t gray) const;
+  uint8_t* getGray8Target() const { return gray8Buf_; }
   RenderMode getRenderMode() const { return renderMode; }
   // Grayscale preconditioning settle pass (no-op on X4). The rect overload
   // takes the gray region in LOGICAL screen coordinates and rotates it to the

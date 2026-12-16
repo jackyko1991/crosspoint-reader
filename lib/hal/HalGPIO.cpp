@@ -1,4 +1,5 @@
 #include <HalGPIO.h>
+#include <BatteryMonitor.h>
 #include <Logging.h>
 #include <PowerManager.h>
 #include <Preferences.h>
@@ -250,7 +251,21 @@ bool HalGPIO::isUsbConnected() const {
     return false;
   }
   if (BoardConfig::ACTIVE.usbDetect < 0) {
-    return false;
+    // No VBUS-detect pin (e.g. LilyGo T5 S3): ask the charger IC (BQ25896
+    // PG_STAT). It's an I2C read and update() polls this every loop, so cache
+    // it for a second; on a failed read keep the last known state.
+    static unsigned long lastPollMs = 0;
+    static bool cached = false;
+    static bool polled = false;
+    const unsigned long now = millis();
+    if (!polled || now - lastPollMs >= 1000) {
+      static const BatteryMonitor battery;
+      bool present = false;
+      if (battery.readExternalPower(present)) cached = present;
+      lastPollMs = now;
+      polled = true;
+    }
+    return cached;
   }
   return digitalRead(BoardConfig::ACTIVE.usbDetect) == HIGH;
 }

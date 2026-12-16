@@ -9,6 +9,7 @@
 #include <Utf8.h>
 #include <Xtc.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -51,57 +52,105 @@ void HomeActivity::loadRecentBooks(int maxBooks) {
   }
 }
 
+#if HOME_GRAYSCALE
+namespace {
+// Bits per pixel of an existing thumbnail (0 if unreadable).
+int thumbBpp(const std::string& path) {
+  HalFile file;
+  if (!Storage.openFileForRead("HOME", path, file)) return 0;
+  Bitmap bitmap(file);
+  const int bpp = bitmap.parseHeaders() == BmpReaderError::Ok ? bitmap.getBpp() : 0;
+  file.close();
+  return bpp;
+}
+
+// Thumbnails made by older firmware are 1-bit (or 2-bit); rebuild EPUB ones
+// whose cover is a JPEG, which now become 8-bit gray. PNG covers stay 2-bit, so
+// they're only rebuilt from 1-bit (otherwise they'd regenerate every boot).
+bool thumbNeedsUpgrade(const RecentBook& book, const std::string& path) {
+  if (!FsHelpers::hasEpubExtension(book.path)) return false;
+  const int bpp = thumbBpp(path);
+  if (bpp == 0 || bpp >= 8) return false;
+  if (bpp == 1) return true;
+  Epub epub(book.path, "/.crosspoint");
+  epub.load(false, true);
+  return FsHelpers::hasJpgExtension(epub.getCoverItemHref());
+}
+}  // namespace
+#endif
+
+bool HomeActivity::inputSince(uint32_t sinceMs) const {
+  return static_cast<int32_t>(lastInputMs.load() - sinceMs) >= 0 && lastInputMs.load() != 0;
+}
+
+// Small "Loading…" badge over the continue-reading cover, so the rest of the
+// home screen stays usable-looking while a thumbnail is generated.
+void HomeActivity::drawCoverLoadingBadge() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const char* label = tr(STR_LOADING_POPUP);
+  const int textW = renderer.getTextWidth(UI_10_FONT_ID, label);
+  const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+  const int boxW = textW + 24;
+  const int boxH = lineH + 16;
+  const int coverW = metrics.homeCoverHeight * 6 / 10;
+  const int cx = metrics.contentSidePadding + 8 + coverW / 2;
+  const int x = std::max(0, cx - boxW / 2);
+  const int y = metrics.homeTopPadding + metrics.homeCoverTileHeight / 2 - boxH / 2;
+  renderer.fillRect(x, y, boxW, boxH, false);
+  renderer.drawRect(x, y, boxW, boxH, true);
+  renderer.drawText(UI_10_FONT_ID, x + 12, y + 8, label, true);
+  renderer.displayBuffer();
+}
+
 void HomeActivity::loadRecentCovers(int coverHeight) {
   recentsLoading = true;
-  bool showingLoading = false;
-  Rect popupRect;
+  const uint32_t startMs = millis();
+  bool badgeShown = false;
 
-  int progress = 0;
-  for (RecentBook& book : recentBooks) {
-    if (!book.coverBmpPath.empty()) {
-      std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
-      if (!Storage.exists(coverPath.c_str())) {
-        // If epub, try to load the metadata for title/author and cover
-        if (FsHelpers::hasEpubExtension(book.path)) {
-          Epub epub(book.path, "/.crosspoint");
-          // Skip loading css since we only need metadata here
-          epub.load(false, true);
-
-          // Try to generate thumbnail image for Continue Reading card
-          if (!showingLoading) {
-            showingLoading = true;
-            popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-          }
-          GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-          bool success = epub.generateThumbBmp(coverHeight);
-          if (!success) {
-            RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-            book.coverBmpPath = "";
-          }
-          coverRendered = false;
-          requestUpdate();
-        } else if (FsHelpers::hasXtcExtension(book.path)) {
-          // Handle XTC file
-          Xtc xtc(book.path, "/.crosspoint");
-          if (xtc.load()) {
-            // Try to generate thumbnail image for Continue Reading card
-            if (!showingLoading) {
-              showingLoading = true;
-              popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-            }
-            GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(coverHeight);
-            if (!success) {
-              RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-              book.coverBmpPath = "";
-            }
-            coverRendered = false;
-            requestUpdate();
-          }
-        }
-      }
+  for (size_t i = 0; i < recentBooks.size(); ++i) {
+    RecentBook& book = recentBooks[i];
+    // A tap/press arrived: stop generating so the requested action (e.g.
+    // opening the book) gets the render lock now. Missing thumbnails are
+    // generated the next time home is shown.
+    if (inputSince(startMs)) {
+      LOG_DBG("HOME", "Cover loading interrupted by input");
+      break;
     }
-    progress++;
+    if (book.coverBmpPath.empty()) continue;
+    std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
+#if HOME_GRAYSCALE
+    if (thumbNeedsUpgrade(book, coverPath)) {
+      LOG_DBG("HOME", "Upgrading thumbnail %s", coverPath.c_str());
+      Storage.remove(coverPath.c_str());
+    }
+#endif
+    if (Storage.exists(coverPath.c_str())) continue;
+
+    const bool isEpub = FsHelpers::hasEpubExtension(book.path);
+    const bool isXtc = !isEpub && FsHelpers::hasXtcExtension(book.path);
+    if (!isEpub && !isXtc) continue;
+    if (i == 0 && !badgeShown) {
+      badgeShown = true;
+      drawCoverLoadingBadge();
+    }
+
+    bool success = false;
+    if (isEpub) {
+      Epub epub(book.path, "/.crosspoint");
+      // Skip loading css since we only need metadata here
+      epub.load(false, true);
+      success = epub.generateThumbBmp(coverHeight);
+    } else {
+      Xtc xtc(book.path, "/.crosspoint");
+      if (!xtc.load()) continue;
+      success = xtc.generateThumbBmp(coverHeight);
+    }
+    if (!success) {
+      RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
+      book.coverBmpPath = "";
+    }
+    coverRendered = false;
+    requestUpdate();
   }
 
   recentsLoaded = true;
@@ -167,6 +216,23 @@ void HomeActivity::freeCoverBuffer() {
 }
 
 void HomeActivity::loop() {
+  {
+    int ix = 0, iy = 0;
+    if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchDown(ix, iy) ||
+        mappedInput.isScreenTouchHeld(ix, iy)) {
+      uint32_t now = millis();
+      lastInputMs = now ? now : 1;
+    }
+  }
+#if HOME_GRAYSCALE
+  // Upgrade the screen to true gray once things have settled.
+  if (!grayDone && !grayOnlyRequested && recentsLoaded && !recentsLoading &&
+      millis() - lastInputMs.load() >= HOME_GRAY_IDLE_MS) {
+    grayOnlyRequested = true;
+    requestUpdate();
+  }
+#endif
+
   const int menuCount = getMenuItemCount();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
@@ -277,12 +343,59 @@ void HomeActivity::loop() {
 }
 
 void HomeActivity::render(RenderLock&&) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
+#if HOME_GRAYSCALE
+  // Deferred gray pass: the gray page holds the complete screen, so it can
+  // stand in for a BW redraw too. Skip it if the user is interacting.
+  if (grayOnlyRequested.exchange(false) && millis() - lastInputMs.load() >= HOME_GRAY_IDLE_MS) {
+    if (renderGrayscalePasses()) {
+      grayDone = true;
+      return;
+    }
+  }
+#endif
 
   renderer.clearScreen();
   bool bufferRestored = coverBufferStored && restoreCoverBuffer();
+  drawContent(coverRendered, coverBufferStored, bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
+  renderer.displayBuffer();
+#if HOME_GRAYSCALE
+  grayDone = !(SETTINGS.trueGrayRendering && renderer.supportsGray8());
+#endif
+
+  if (!firstRenderDone) {
+    firstRenderDone = true;
+    requestUpdate();
+  } else if (!recentsLoaded && !recentsLoading) {
+    recentsLoading = true;
+    loadRecentCovers(UITheme::getInstance().getMetrics().homeCoverHeight);
+  }
+}
+
+#if HOME_GRAYSCALE
+// True gray: redraw the whole home screen into the 8-bit gray page
+// (anti-aliased text, full-range cover thumbnail) and push it with the
+// multi-level waveform. The cover is re-read from its thumbnail file because
+// the stored cover snapshot is B/W only.
+bool HomeActivity::renderGrayscalePasses() {
+  if (!SETTINGS.trueGrayRendering || !renderer.supportsGray8()) return false;
+  uint8_t dark = 0, light = 0;
+  SETTINGS.textGrayLevels(dark, light);
+  const auto t0 = millis();
+  if (!renderer.beginGray8(dark, light)) return false;
+  bool rendered = false, stored = false, restored = false;
+  drawContent(rendered, stored, restored, [] { return false; });
+  const auto t1 = millis();
+  renderer.displayGray8Buffer();
+  LOG_DBG("HOME", "True gray: render %lu ms, display %lu ms", t1 - t0, millis() - t1);
+  return true;
+}
+#endif
+
+void HomeActivity::drawContent(bool& coverRenderedRef, bool& coverBufferStoredRef, bool& bufferRestored,
+                               const std::function<bool()>& storeCover) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto pageWidth = renderer.getScreenWidth();
+  const auto pageHeight = renderer.getScreenHeight();
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.homeTopPadding},
                  metrics.homeContinueReadingInMenu && !recentBooks.empty() ? recentBooks[0].title.c_str() : nullptr);
@@ -296,8 +409,8 @@ void HomeActivity::render(RenderLock&&) {
   coverRectH = metrics.homeCoverTileHeight;
 
   GUI.drawRecentBookCover(renderer, Rect{0, metrics.homeTopPadding, pageWidth, metrics.homeCoverTileHeight},
-                          recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
-                          std::bind(&HomeActivity::storeCoverBuffer, this));
+                          recentBooks, selectorIndex, coverRenderedRef, coverBufferStoredRef, bufferRestored,
+                          storeCover);
 
   // Build menu items dynamically
   std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_MENU_RECENT_BOOKS), tr(STR_FILE_TRANSFER),
@@ -328,16 +441,6 @@ void HomeActivity::render(RenderLock&&) {
   const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
                                             tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-
-  renderer.displayBuffer();
-
-  if (!firstRenderDone) {
-    firstRenderDone = true;
-    requestUpdate();
-  } else if (!recentsLoaded && !recentsLoading) {
-    recentsLoading = true;
-    loadRecentCovers(metrics.homeCoverHeight);
-  }
 }
 
 void HomeActivity::onSelectBook(const std::string& path) { activityManager.goToReader(path); }

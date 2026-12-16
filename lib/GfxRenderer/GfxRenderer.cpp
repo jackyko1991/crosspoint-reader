@@ -1,5 +1,8 @@
 #include "GfxRenderer.h"
 
+#if __has_include(<esp_heap_caps.h>)
+#include <esp_heap_caps.h>
+#endif
 #include <BidiUtils.h>
 #include <BuildScratch.h>
 #include <FontDecompressor.h>
@@ -312,6 +315,7 @@ enum class TextRotation { None, Rotated90CW };
 static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
                              const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
                              const bool pixelState, const EpdFontFamily::Style style) {
+  if (renderMode != GfxRenderer::BW && !renderer.isGrayscaleText()) return;
   const EpdGlyph* glyph = fontFamily.getGlyph(cp, style);
   if (!glyph) return;
 
@@ -445,7 +449,9 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
           // 0 -> black, 1 -> dark grey, 2 -> light grey, 3 -> white
           const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
 
-          if (renderMode == GfxRenderer::BW && bmpVal < 3) {
+          if (renderMode == GfxRenderer::GRAY8) {
+            if (bmpVal < 3) renderer.blendGray8Pixel(screenX, screenY, renderer.gray8Level(bmpVal), pixelState);
+          } else if (renderMode == GfxRenderer::BW && bmpVal < renderer.textBwThreshold()) {
             // Black (also paints over the grays in BW mode)
             renderer.drawPixel(screenX, screenY, pixelState);
           } else if (renderMode == GfxRenderer::GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
@@ -497,6 +503,11 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
   // Bounds checking against runtime panel dimensions
   if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) {
     LOG_ERR("GFX", "!! Outside range (%d, %d) -> (%d, %d)", x, y, phyX, phyY);
+    return;
+  }
+
+  if (renderMode == GRAY8) {
+    if (gray8Buf_) gray8Buf_[static_cast<uint32_t>(phyY) * panelWidth + phyX] = state ? 0 : 255;
     return;
   }
 
@@ -861,11 +872,13 @@ void GfxRenderer::drawPixelDither<Color::White>(const int x, const int y) const 
 
 template <>
 void GfxRenderer::drawPixelDither<Color::LightGray>(const int x, const int y) const {
+  if (renderMode == GRAY8) return setGray8Pixel(x, y, 192);
   drawPixel(x, y, x % 2 == 0 && y % 2 == 0);
 }
 
 template <>
 void GfxRenderer::drawPixelDither<Color::DarkGray>(const int x, const int y) const {
+  if (renderMode == GRAY8) return setGray8Pixel(x, y, 128);
   drawPixel(x, y, (x + y) % 2 == 0);  // TODO: maybe find a better pattern?
 }
 
@@ -914,6 +927,20 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   const int phyX1 = std::max(paX, pbX);  // inclusive
   int phyY0 = std::min(paY, pbY);
   int phyY1 = std::max(paY, pbY);
+
+  // True-gray page: write luminance directly (dither patterns become the
+  // equivalent flat gray, which the multi-level waveform can show for real).
+  if (renderMode == GRAY8) {
+    if (!gray8Buf_) return;
+    constexpr uint8_t level = C == Color::Black       ? 0
+                              : C == Color::DarkGray  ? 128
+                              : C == Color::LightGray ? 192
+                                                      : 255;
+    for (int py = phyY0; py <= phyY1; ++py) {
+      memset(gray8Buf_ + static_cast<uint32_t>(py) * panelWidth + phyX0, level, phyX1 - phyX0 + 1);
+    }
+    return;
+  }
 
   // Strip mode: clip Y range to the active band and redirect writes.
   uint8_t* target = getWriteTarget();
@@ -1251,6 +1278,10 @@ void GfxRenderer::drawIcon(const uint8_t bitmap[], const int x, const int y, con
 void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, const int maxWidth, const int maxHeight,
                              const float cropX, const float cropY) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
+  if (renderMode == GRAY8) {
+    drawBitmapGray8(bitmap, x, y, maxWidth, maxHeight, cropX, cropY);
+    return;
+  }
   // For 1-bit bitmaps, use optimized 1-bit rendering path (no crop support for 1-bit)
   if (bitmap.is1Bit() && cropX == 0.0f && cropY == 0.0f) {
     drawBitmap1Bit(bitmap, x, y, maxWidth, maxHeight);
@@ -1535,6 +1566,10 @@ static unsigned long start_ms = 0;
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   start_ms = millis();
+  if (renderMode == GRAY8) {
+    if (gray8Buf_) memset(gray8Buf_, color, static_cast<size_t>(panelWidth) * panelHeight);
+    return;
+  }
   if (_stripActive) {
     // Clear only the active band's scratch, not the shared framebuffer.
     memset(_stripBuf, color, static_cast<size_t>(panelWidthBytes) * _stripRows);
@@ -1577,6 +1612,12 @@ bool GfxRenderer::glyphIntersectsStrip(int x0, int y0, int x1, int y1) const {
 }
 
 void GfxRenderer::invertScreen() const {
+  if (renderMode == GRAY8) {
+    if (gray8Buf_) {
+      for (size_t k = 0, n = static_cast<size_t>(panelWidth) * panelHeight; k < n; ++k) gray8Buf_[k] = 255 - gray8Buf_[k];
+    }
+    return;
+  }
   for (uint32_t i = 0; i < frameBufferSize; i++) {
     frameBuffer[i] = ~frameBuffer[i];
   }
@@ -2118,6 +2159,153 @@ void GfxRenderer::preconditionGrayscale(int x, int y, int w, int h) const {
   if (x1 < x0 || y1 < y0) return;
   display.preconditionGrayscale(static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
                                 static_cast<uint16_t>(x1 - x0 + 1), static_cast<uint16_t>(y1 - y0 + 1));
+}
+
+bool GfxRenderer::displayGrayRegion(int x, int y, int w, int h) const {
+  if (w <= 0 || h <= 0) return false;
+  int ax, ay, bx, by;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + w - 1, y + h - 1, &bx, &by, panelWidth, panelHeight);
+  int x0 = ax < bx ? ax : bx, x1 = ax > bx ? ax : bx;
+  int y0 = ay < by ? ay : by, y1 = ay > by ? ay : by;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 >= panelWidth) x1 = panelWidth - 1;
+  if (y1 >= panelHeight) y1 = panelHeight - 1;
+  if (x1 < x0 || y1 < y0) return false;
+  return display.displayGrayRegion(static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
+                                   static_cast<uint16_t>(x1 - x0 + 1), static_cast<uint16_t>(y1 - y0 + 1));
+}
+
+bool GfxRenderer::supportsGray8() const { return display.supportsGray8(); }
+
+bool GfxRenderer::beginGray8(uint8_t darkGray, uint8_t lightGray) {
+  if (!supportsGray8()) return false;
+  const size_t n = static_cast<size_t>(panelWidth) * panelHeight;
+  if (!gray8Buf_) {
+#if __has_include(<esp_heap_caps.h>)
+    gray8Buf_ = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#endif
+    if (!gray8Buf_) gray8Buf_ = static_cast<uint8_t*>(malloc(n));
+    if (!gray8Buf_) {
+      LOG_ERR("GFX", "OOM: gray8 page buffer (%u bytes)", static_cast<unsigned>(n));
+      return false;
+    }
+  }
+  memset(gray8Buf_, 0xFF, n);
+  gray8Map_[0] = 0;
+  gray8Map_[1] = darkGray;
+  gray8Map_[2] = lightGray;
+  gray8Map_[3] = 255;
+  renderMode = GRAY8;
+  return true;
+}
+
+bool GfxRenderer::displayGray8Buffer(bool quality) {
+  renderMode = BW;
+  if (!gray8Buf_) return false;
+  return display.displayGray8Region(gray8Buf_, 0, 0, static_cast<uint16_t>(panelWidth),
+                                    static_cast<uint16_t>(panelHeight), quality);
+}
+
+void GfxRenderer::blendGray8Pixel(int x, int y, uint8_t gray, bool black) const {
+  int px, py;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (!gray8Buf_ || px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) return;
+  uint8_t& p = gray8Buf_[static_cast<uint32_t>(py) * panelWidth + px];
+  if (black) {
+    if (gray < p) p = gray;
+  } else {
+    const uint8_t inv = 255 - gray;
+    if (inv > p) p = inv;
+  }
+}
+
+void GfxRenderer::setGray8Pixel(int x, int y, uint8_t gray) const {
+  int px, py;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (!gray8Buf_ || px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) return;
+  gray8Buf_[static_cast<uint32_t>(py) * panelWidth + px] = gray;
+}
+
+// GRAY8 bitmap path: same fit/crop geometry as drawBitmap(), but writes each
+// pixel's full luminance (no 2-bit quantization or dithering).
+void GfxRenderer::drawBitmapGray8(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
+                                  const int maxHeight, const float cropX, const float cropY) const {
+  const int cropPixX = std::floor(bitmap.getWidth() * cropX / 2.0f);
+  const int cropPixY = std::floor(bitmap.getHeight() * cropY / 2.0f);
+  const float croppedWidth = (1.0f - cropX) * static_cast<float>(bitmap.getWidth());
+  const float croppedHeight = (1.0f - cropY) * static_cast<float>(bitmap.getHeight());
+  float scale = 1.0f;
+  bool hasBounds = false;
+  if (maxWidth > 0 && croppedWidth > 0.0f) {
+    scale = static_cast<float>(maxWidth) / croppedWidth;
+    hasBounds = true;
+  }
+  if (maxHeight > 0 && croppedHeight > 0.0f) {
+    const float hs = static_cast<float>(maxHeight) / croppedHeight;
+    scale = hasBounds ? std::min(scale, hs) : hs;
+    hasBounds = true;
+  }
+  const bool isScaled = hasBounds && scale < 1.0f;
+  if (!isScaled) scale = 1.0f;
+
+  auto* grayRow = static_cast<uint8_t*>(malloc(bitmap.getWidth()));
+  auto* rowBytes = static_cast<uint8_t*>(malloc(bitmap.getRowBytes()));
+  if (!grayRow || !rowBytes) {
+    free(grayRow);
+    free(rowBytes);
+    return;
+  }
+  for (int bmpY = 0; bmpY < bitmap.getHeight() - cropPixY; bmpY++) {
+    int screenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
+    if (isScaled) screenY = std::floor(screenY * scale);
+    screenY += y;
+    if (screenY >= getScreenHeight()) break;
+    if (bitmap.readNextRowGray(grayRow, rowBytes) != BmpReaderError::Ok) break;
+    if (screenY < 0 || bmpY < cropPixY) continue;
+    for (int bmpX = cropPixX; bmpX < bitmap.getWidth() - cropPixX; bmpX++) {
+      int screenX = bmpX - cropPixX;
+      if (isScaled) screenX = std::floor(screenX * scale);
+      screenX += x;
+      if (screenX >= getScreenWidth()) break;
+      if (screenX < 0) continue;
+      setGray8Pixel(screenX, screenY, grayRow[bmpX]);
+    }
+  }
+  free(grayRow);
+  free(rowBytes);
+}
+
+bool GfxRenderer::readPixel(int x, int y) const {
+  int px, py;
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+  if (!frameBuffer || px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) return false;
+  return (frameBuffer[static_cast<uint32_t>(py) * panelWidthBytes + (px / 8)] & (1 << (7 - (px % 8)))) == 0;
+}
+
+bool GfxRenderer::displayGray8(int x, int y, int w, int h, const uint8_t* gray, bool quality) const {
+  if (w <= 0 || h <= 0 || !gray) return false;
+  int ax, ay, bx, by;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + w - 1, y + h - 1, &bx, &by, panelWidth, panelHeight);
+  const int x0 = ax < bx ? ax : bx, x1 = ax > bx ? ax : bx;
+  const int y0 = ay < by ? ay : by, y1 = ay > by ? ay : by;
+  if (x0 < 0 || y0 < 0 || x1 >= panelWidth || y1 >= panelHeight) return false;
+  const int pw = x1 - x0 + 1, ph = y1 - y0 + 1;
+  auto* phys = static_cast<uint8_t*>(malloc(static_cast<size_t>(pw) * ph));
+  if (!phys) return false;
+  for (int ly = 0; ly < h; ++ly) {
+    for (int lx = 0; lx < w; ++lx) {
+      int px, py;
+      rotateCoordinates(orientation, x + lx, y + ly, &px, &py, panelWidth, panelHeight);
+      phys[(py - y0) * pw + (px - x0)] = gray[ly * w + lx];
+    }
+  }
+  const bool ok = display.displayGray8Region(phys, static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
+                                             static_cast<uint16_t>(pw), static_cast<uint16_t>(ph), quality);
+  free(phys);
+  return ok;
 }
 
 void GfxRenderer::copyGrayscaleLsbBuffers() const { display.copyGrayscaleLsbBuffers(frameBuffer); }

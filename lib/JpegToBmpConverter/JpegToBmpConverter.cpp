@@ -9,7 +9,10 @@
 #include <freertos/task.h>
 
 #include <cstdio>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <vector>
 
 #include "BitmapHelpers.h"
 
@@ -730,4 +733,132 @@ bool JpegToBmpConverter::jpegFileToBmpStreamWithSize(HalFile& jpegFile, Print& b
 bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
                                                          int targetMaxHeight) {
   return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, true);
+}
+
+// --- 8-bit grayscale thumbnail from in-memory JPEG ---
+
+namespace {
+struct Gray8DecodeCtx {
+  uint8_t* buf;
+  int w;
+  int h;
+};
+
+int gray8DecodeDraw(JPEGDRAW* d) {
+  auto* ctx = static_cast<Gray8DecodeCtx*>(d->pUser);
+  const auto* px = reinterpret_cast<const uint8_t*>(d->pPixels);
+  for (int r = 0; r < d->iHeight; ++r) {
+    const int y = d->y + r;
+    if (y >= ctx->h) break;
+    const int n = std::min(d->iWidthUsed, ctx->w - d->x);
+    if (n > 0) memcpy(ctx->buf + y * ctx->w + d->x, px + r * d->iWidth, n);
+  }
+  return 1;
+}
+
+void putLe16(uint8_t* p, uint16_t v) {
+  p[0] = v & 0xFF;
+  p[1] = v >> 8;
+}
+void putLe32(uint8_t* p, uint32_t v) {
+  for (int i = 0; i < 4; ++i) p[i] = (v >> (8 * i)) & 0xFF;
+}
+}  // namespace
+
+bool JpegToBmpConverter::jpegBytesToGray8Bmp(const uint8_t* jpg, size_t size, Print& bmpOut, int targetMaxWidth,
+                                             int targetHeight, float gamma) {
+  if (!jpg || size == 0 || targetHeight <= 0) return false;
+  const auto jpeg = makeUniqueNoThrow<JPEGDEC>();
+  if (!jpeg || !jpeg->openRAM(const_cast<uint8_t*>(jpg), static_cast<int>(size), gray8DecodeDraw)) {
+    LOG_ERR("JPG", "gray8: failed to open JPEG");
+    return false;
+  }
+  const int fw = jpeg->getWidth(), fh = jpeg->getHeight();
+  if (fw <= 0 || fh <= 0) {
+    jpeg->close();
+    return false;
+  }
+  const int th = targetHeight;
+  const int tw = std::max(1, std::min(targetMaxWidth, fw * th / fh));
+  // Largest power-of-two decode reduction that still covers the target.
+  int shift = 0;
+  if (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE) {
+    shift = 3;  // JPEGDEC decodes progressive streams at 1/8 only
+  } else {
+    while (shift < 3 && (fw >> (shift + 1)) >= tw && (fh >> (shift + 1)) >= th) ++shift;
+  }
+  static constexpr int kOpts[] = {0, JPEG_SCALE_HALF, JPEG_SCALE_QUARTER, JPEG_SCALE_EIGHTH};
+  Gray8DecodeCtx ctx{nullptr, std::max(1, fw >> shift), std::max(1, fh >> shift)};
+  ctx.buf = static_cast<uint8_t*>(calloc(static_cast<size_t>(ctx.w) * ctx.h, 1));
+  if (!ctx.buf) {
+    jpeg->close();
+    return false;
+  }
+  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+  jpeg->setUserPointer(&ctx);
+  const auto t0 = millis();
+  const int rc = jpeg->decode(0, 0, kOpts[shift]);
+  jpeg->close();
+  if (!rc) {
+    free(ctx.buf);
+    LOG_ERR("JPG", "gray8: decode failed");
+    return false;
+  }
+
+  // Box resample to tw x th.
+  std::vector<uint8_t> img(static_cast<size_t>(tw) * th);
+  for (int y = 0; y < th; ++y) {
+    const int sy0 = y * ctx.h / th, sy1 = std::max(sy0 + 1, (y + 1) * ctx.h / th);
+    for (int x = 0; x < tw; ++x) {
+      const int sx0 = x * ctx.w / tw, sx1 = std::max(sx0 + 1, (x + 1) * ctx.w / tw);
+      uint32_t sum = 0, n = 0;
+      for (int yy = sy0; yy < sy1; ++yy)
+        for (int xx = sx0; xx < sx1; ++xx) sum += ctx.buf[yy * ctx.w + xx], ++n;
+      img[y * tw + x] = static_cast<uint8_t>(sum / n);
+    }
+  }
+  free(ctx.buf);
+
+  // Auto-levels + gamma in one lookup table.
+  uint32_t hist[256] = {};
+  for (uint8_t p : img) hist[p]++;
+  const uint32_t cut = img.size() / 100;
+  int lo = 0, hi = 255;
+  for (uint32_t acc = 0; lo < 255 && (acc += hist[lo]) <= cut;) ++lo;
+  for (uint32_t acc = 0; hi > 0 && (acc += hist[hi]) <= cut;) --hi;
+  if (hi <= lo) lo = 0, hi = 255;
+  uint8_t lut[256];
+  for (int i = 0; i < 256; ++i) {
+    const float v = std::clamp((i - lo) / static_cast<float>(hi - lo), 0.0f, 1.0f);
+    lut[i] = static_cast<uint8_t>(std::lround(255.0f * std::pow(v, gamma)));
+  }
+
+  // 8-bit palettized, top-down BMP.
+  const uint32_t rowStride = (static_cast<uint32_t>(tw) + 3) & ~3u;
+  const uint32_t offBits = 14 + 40 + 256 * 4;
+  uint8_t hdr[54] = {'B', 'M'};
+  putLe32(hdr + 2, offBits + rowStride * th);
+  putLe32(hdr + 10, offBits);
+  putLe32(hdr + 14, 40);
+  putLe32(hdr + 18, static_cast<uint32_t>(tw));
+  putLe32(hdr + 22, static_cast<uint32_t>(-th));
+  putLe16(hdr + 26, 1);
+  putLe16(hdr + 28, 8);
+  putLe32(hdr + 34, rowStride * th);
+  putLe32(hdr + 38, 2835);
+  putLe32(hdr + 42, 2835);
+  putLe32(hdr + 46, 256);
+  if (bmpOut.write(hdr, sizeof(hdr)) != sizeof(hdr)) return false;
+  for (int i = 0; i < 256; ++i) {
+    const uint8_t pal[4] = {static_cast<uint8_t>(i), static_cast<uint8_t>(i), static_cast<uint8_t>(i), 0};
+    if (bmpOut.write(pal, 4) != 4) return false;
+  }
+  std::vector<uint8_t> row(rowStride, 0xFF);
+  for (int y = 0; y < th; ++y) {
+    for (int x = 0; x < tw; ++x) row[x] = lut[img[y * tw + x]];
+    if (bmpOut.write(row.data(), rowStride) != rowStride) return false;
+  }
+  LOG_DBG("JPG", "gray8 thumb %dx%d from %dx%d (1/%d decode) in %lu ms, levels %d..%d", tw, th, fw, fh, 1 << shift,
+          millis() - t0, lo, hi);
+  return true;
 }

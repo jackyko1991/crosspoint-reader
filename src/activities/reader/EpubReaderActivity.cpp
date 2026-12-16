@@ -321,7 +321,25 @@ void EpubReaderActivity::openDictionaryWordSelect() {
                          [this](const ActivityResult&) { requestUpdate(); });
 }
 
+#ifndef READER_GRAY_IDLE_MS
+#define READER_GRAY_IDLE_MS 800
+#endif
+
 void EpubReaderActivity::loop() {
+  {
+    int ix = 0, iy = 0;
+    if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchDown(ix, iy) ||
+        mappedInput.isScreenTouchHeld(ix, iy)) {
+      const uint32_t now = millis();
+      lastInputMs = now ? now : 1;
+    }
+  }
+  if (grayPending && !grayOnlyRequested && !RenderLock::peek() &&
+      millis() - lastInputMs.load() >= READER_GRAY_IDLE_MS && millis() - lastRenderCompleteMs >= READER_GRAY_IDLE_MS) {
+    grayOnlyRequested = true;
+    requestUpdate();
+  }
+
   if (!epub) {
     // Should never happen
     finish();
@@ -1086,6 +1104,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   if (!epub) {
     return;
   }
+  grayOnlyRender = grayOnlyRequested.exchange(false) && grayPending &&
+                   millis() - lastInputMs.load() >= READER_GRAY_IDLE_MS;
 
   const auto showPendingSyncSaveError = [this]() {
     if (!pendingSyncSaveError) return;
@@ -1588,6 +1608,24 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   scope.endScanAndPrewarm();
   const auto tPrewarm = millis();
 
+  const bool trueGray = SETTINGS.trueGrayRendering && renderer.supportsGray8();
+  if (grayOnlyRender && trueGray) {
+    grayOnlyRender = false;
+    grayPending = false;
+    uint8_t dark = 0, light = 0;
+    SETTINGS.textGrayLevels(dark, light);
+    if (renderer.beginGray8(dark, light)) {
+      page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+      renderStatusBar();
+      const auto tGrayRender = millis();
+      renderer.displayGray8Buffer();
+      LOG_DBG("ERS", "Deferred gray: render=%lums display=%lums", tGrayRender - t0, millis() - tGrayRender);
+      return;
+    }
+  }
+  grayOnlyRender = false;
+  grayPending = false;
+
   const bool pageHasImages = page->hasImages();
   const bool pageHasImagesNeedingDecode = pageHasImages && page->hasImagesNeedingDecode();
   const bool manualRefreshPending = forcedRefreshPending;
@@ -1624,9 +1662,25 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
   renderStatusBar();
+  if (trueGray) {
+    // "Loading" badge: tells the reader a sharper version is on its way; the
+    // gray pass redraws the whole page without it.
+    const char* label = tr(STR_LOADING_POPUP);
+    const int bw = renderer.getTextWidth(SMALL_FONT_ID, label) + 12;
+    const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 6;
+    const int bx = renderer.getScreenWidth() - bw - 4;
+    renderer.fillRect(bx, 2, bw, bh, false);
+    renderer.drawRect(bx, 2, bw, bh, true);
+    renderer.drawText(SMALL_FONT_ID, bx + 6, 5, label, true);
+  }
   const auto tBwRender = millis();
 
-  if (pageHasImages) {
+  if (pageHasImages && trueGray) {
+    // The deferred gray pass redraws the image at full quality, so one fast
+    // refresh is enough here (no blank-then-redraw double refresh).
+    renderer.displayBuffer(cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    pagesUntilFullRefresh = 1;
+  } else if (pageHasImages) {
     // Double FAST_REFRESH with selective image blanking (pablohc's technique):
     // HALF_REFRESH sets particles too firmly for the grayscale LUT to adjust.
     // Instead, blank only the image area and do two fast refreshes.
@@ -1662,6 +1716,16 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, overlapRefresh);
   }
   const auto tDisplay = millis();
+
+  // True gray (multi-level panels): the fast B/W page is already on screen;
+  // redraw it in 8-bit gray (anti-aliased text, full-range images) and push it
+  // with the multi-level waveform. Replaces the 2-plane grayscale pass below.
+  if (trueGray) {
+    grayPending = true;
+    LOG_DBG("ERS", "Page render: prewarm=%lums bw_render=%lums display=%lums (gray deferred)", tPrewarm - t0,
+            tBwRender - tPrewarm, tDisplay - tBwRender);
+    return;
+  }
 
   // Tiled grayscale: render each plane band-by-band, leaving the BW
   // framebuffer intact so no full-frame storeBwBuffer is needed; controller

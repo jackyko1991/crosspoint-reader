@@ -13,6 +13,22 @@
 #include "Epub/parsers/TocNavParser.h"
 #include "Epub/parsers/TocNcxParser.h"
 
+// Chunk size for copying the cover image out of the EPUB zip. Small by default
+// for low-RAM boards; PSRAM boards raise it (1 KB chunks made a 460 KB cover
+// take over 6 s on the T5S3).
+#ifndef EPUB_COVER_EXTRACT_CHUNK
+#define EPUB_COVER_EXTRACT_CHUNK 1024
+#endif
+// Generate 2-bit gray home-screen thumbnails instead of 1-bit.
+#ifndef EPUB_THUMB_GRAYSCALE
+#define EPUB_THUMB_GRAYSCALE 0
+#endif
+// JPEG covers: 8-bit gray thumbnails (auto-levels + gamma) decoded from RAM,
+// for panels with true multi-level gray. Value is gamma x 10 (0 = off).
+#ifndef EPUB_THUMB_GRAY8_GAMMA10
+#define EPUB_THUMB_GRAY8_GAMMA10 0
+#endif
+
 bool Epub::findContentOpfFile(std::string* contentOpfFile) const {
   const auto containerPath = "META-INF/container.xml";
   size_t containerSize;
@@ -585,7 +601,7 @@ bool Epub::generateCoverBmp(bool cropped) const {
     if (!Storage.openFileForWrite("EBP", coverJpgTempPath, coverJpg)) {
       return false;
     }
-    readItemContentsToStream(coverImageHref, coverJpg, 1024);
+    readItemContentsToStream(coverImageHref, coverJpg, EPUB_COVER_EXTRACT_CHUNK);
     // Explicitly close() file before reopening for reading
     coverJpg.close();
 
@@ -619,7 +635,7 @@ bool Epub::generateCoverBmp(bool cropped) const {
     if (!Storage.openFileForWrite("EBP", coverPngTempPath, coverPng)) {
       return false;
     }
-    readItemContentsToStream(coverImageHref, coverPng, 1024);
+    readItemContentsToStream(coverImageHref, coverPng, EPUB_COVER_EXTRACT_CHUNK);
     // Explicitly close() file before reopening for reading
     coverPng.close();
 
@@ -649,6 +665,11 @@ bool Epub::generateCoverBmp(bool cropped) const {
   return false;
 }
 
+std::string Epub::getCoverItemHref() const {
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return "";
+  return bookMetadataCache->coreMetadata.coverItemHref;
+}
+
 std::string Epub::getThumbBmpPath() const { return cachePath + "/thumb_[HEIGHT].bmp"; }
 std::string Epub::getThumbBmpPath(int height) const { return cachePath + "/thumb_" + std::to_string(height) + ".bmp"; }
 
@@ -668,13 +689,36 @@ bool Epub::generateThumbBmp(int height) const {
     LOG_DBG("EBP", "No known cover image for thumbnail");
   } else if (FsHelpers::hasJpgExtension(coverImageHref)) {
     LOG_DBG("EBP", "Generating thumb BMP from JPG cover image");
+#if EPUB_THUMB_GRAY8_GAMMA10
+    {
+      // Unzip straight to RAM (several times faster than via a temp file on SD).
+      size_t jpgSize = 0;
+      uint8_t* jpgData = readItemContentsToBytes(coverImageHref, &jpgSize);
+      if (jpgData) {
+        HalFile thumbBmp;
+        bool ok = false;
+        if (Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp)) {
+          ok = JpegToBmpConverter::jpegBytesToGray8Bmp(jpgData, jpgSize, thumbBmp, height, height,
+                                                       EPUB_THUMB_GRAY8_GAMMA10 / 10.0f);
+          thumbBmp.close();
+        }
+        free(jpgData);
+        if (ok) {
+          LOG_DBG("EBP", "Generated 8-bit gray thumb from JPG cover image");
+          return true;
+        }
+        Storage.remove(getThumbBmpPath(height).c_str());
+        LOG_ERR("EBP", "8-bit gray thumb failed; falling back");
+      }
+    }
+#endif
     const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
 
     HalFile coverJpg;
     if (!Storage.openFileForWrite("EBP", coverJpgTempPath, coverJpg)) {
       return false;
     }
-    readItemContentsToStream(coverImageHref, coverJpg, 1024);
+    readItemContentsToStream(coverImageHref, coverJpg, EPUB_COVER_EXTRACT_CHUNK);
     // Explicitly close() file before reopening for reading
     coverJpg.close();
 
@@ -687,11 +731,17 @@ bool Epub::generateThumbBmp(int height) const {
       return false;
     }
     // Use smaller target size for Continue Reading card (half of screen: 240x400)
-    // Generate 1-bit BMP for fast home screen rendering (no gray passes needed)
+    // 1-bit BMP for fast home screen rendering (no gray passes needed), or
+    // 2-bit gray on boards whose home screen runs grayscale passes
     int THUMB_TARGET_WIDTH = height * 0.6;
     int THUMB_TARGET_HEIGHT = height;
+#if EPUB_THUMB_GRAYSCALE
+    const bool success =
+        JpegToBmpConverter::jpegFileToBmpStreamWithSize(coverJpg, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT);
+#else
     const bool success = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(coverJpg, thumbBmp, THUMB_TARGET_WIDTH,
                                                                              THUMB_TARGET_HEIGHT);
+#endif
     // Explicitly close() files before calling Storage.remove()
     coverJpg.close();
     thumbBmp.close();
@@ -711,7 +761,7 @@ bool Epub::generateThumbBmp(int height) const {
     if (!Storage.openFileForWrite("EBP", coverPngTempPath, coverPng)) {
       return false;
     }
-    readItemContentsToStream(coverImageHref, coverPng, 1024);
+    readItemContentsToStream(coverImageHref, coverPng, EPUB_COVER_EXTRACT_CHUNK);
     // Explicitly close() file before reopening for reading
     coverPng.close();
 
@@ -725,8 +775,13 @@ bool Epub::generateThumbBmp(int height) const {
     }
     int THUMB_TARGET_WIDTH = height * 0.6;
     int THUMB_TARGET_HEIGHT = height;
+#if EPUB_THUMB_GRAYSCALE
+    const bool success =
+        PngToBmpConverter::pngFileToBmpStreamWithSize(coverPng, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT);
+#else
     const bool success =
         PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(coverPng, thumbBmp, THUMB_TARGET_WIDTH, THUMB_TARGET_HEIGHT);
+#endif
     // Explicitly close() files before calling Storage.remove()
     coverPng.close();
     thumbBmp.close();

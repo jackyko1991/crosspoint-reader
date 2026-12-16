@@ -16,6 +16,8 @@
 // and the JPEG/PNG callbacks pre-clamp destination ranges to screen bounds.
 struct DirectPixelWriter {
   uint8_t* fb;
+  uint8_t* gray8;  // GRAY8 page buffer (physical, phyW stride) when mode == GRAY8
+  int phyW;
   GfxRenderer::RenderMode mode;
   uint16_t displayWidthBytes;  // Runtime framebuffer stride (X4: 100, X3: 99)
   // Active write target: for tiled grayscale, fb is the band scratch, originY is
@@ -42,8 +44,9 @@ struct DirectPixelWriter {
     mode = renderer.getRenderMode();
     displayWidthBytes = renderer.getDisplayWidthBytes();
 
-    const int phyW = renderer.getDisplayWidth();
+    phyW = renderer.getDisplayWidth();
     const int phyH = renderer.getDisplayHeight();
+    gray8 = renderer.getGray8Target();
 
     switch (renderer.getOrientation()) {
       case GfxRenderer::Portrait:
@@ -161,6 +164,14 @@ struct DirectPixelWriter {
         draw = (pixelValue == 1);
         state = false;
         break;
+      case GfxRenderer::GRAY8: {
+        const int gx = rowPhyXBase + logicalX * phyXStepX;
+        const int gy = rowPhyYBase + logicalX * phyYStepX;
+        if (gray8 && static_cast<unsigned>(gy) < static_cast<unsigned>(clipRows)) {
+          gray8[gy * phyW + gx] = static_cast<uint8_t>(pixelValue * 85);
+        }
+        return;
+      }
       default:
         return;
     }
