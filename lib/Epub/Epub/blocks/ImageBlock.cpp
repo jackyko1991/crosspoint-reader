@@ -11,6 +11,7 @@
 #include <new>
 
 #include "Epub/converters/DirectPixelWriter.h"
+#include "Epub/converters/Gray8ImageCache.h"
 #include "Epub/converters/ImageDecoderFactory.h"
 
 // Cache file format:
@@ -295,6 +296,9 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
 }  // namespace
 
 bool ImageBlock::hasValidCache() const {
+#if EPUB_IMAGE_GRAY8
+  if (Gray8ImageCache::hasCache(imagePath, width, height)) return true;
+#endif
   const auto cachePath = getCachePath(imagePath);
   HalFile cacheFile;
   if (!Storage.openFileForRead("IMG", cachePath, cacheFile)) {
@@ -353,6 +357,24 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     renderPlaceholder(renderer, x, y);
     return;
   }
+
+#if EPUB_IMAGE_GRAY8
+  // Full-quality 8-bit path for real-gray panels (falls through to the stock
+  // 2-bit path when it can't handle the image).
+  if (renderer.supportsGray8()) {
+    if (!srcPath.empty() && extractFn && !Gray8ImageCache::hasCache(imagePath, width, height) &&
+        !Storage.exists(imagePath.c_str())) {
+      LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
+      if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
+        LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
+      }
+    }
+    if (Gray8ImageCache::render(renderer, imagePath, x, y, width, height)) {
+      renderer.preserveImagePolarity(x, y, width, height);
+      return;
+    }
+  }
+#endif
 
   // Try to render from cache first
   std::string cachePath = getCachePath(imagePath);

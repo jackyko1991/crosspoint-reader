@@ -13,6 +13,8 @@
 #include <memory>
 #include <vector>
 
+#include "Epub/converters/DitherUtils.h"
+#include "Epub/converters/Gray8ImageCache.h"
 #include "RecentBooksStore.h"
 #include "fontIds.h"
 
@@ -291,6 +293,136 @@ void runImagePage(GfxRenderer& renderer, bool quality) {
   }
 }
 
+#if EPUB_IMAGE_GRAY8
+// --- In-book image options --------------------------------------------------
+// Every tile shows the same crop of one book image at its real on-page size,
+// so resolution, tone and dithering can be compared like for like.
+
+void sharpen(std::vector<uint8_t>& img, int w, int h, float amount) {
+  const std::vector<uint8_t> src = img;
+  for (int y = 1; y < h - 1; ++y)
+    for (int x = 1; x < w - 1; ++x) {
+      int sum = 0;
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) sum += src[(y + dy) * w + x + dx];
+      const int c = src[y * w + x];
+      img[y * w + x] = static_cast<uint8_t>(std::clamp(static_cast<int>(c + amount * (c - sum / 9.0f)), 0, 255));
+    }
+}
+
+// Floyd-Steinberg to the panel's 16 levels (multiples of 17).
+void diffuse16(std::vector<uint8_t>& img, int w, int h) {
+  std::vector<int16_t> e(img.begin(), img.end());
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const int old = std::clamp<int>(e[y * w + x], 0, 255);
+      const int q = (old + 8) / 17 * 17;
+      img[y * w + x] = static_cast<uint8_t>(q);
+      const int err = old - q;
+      if (x + 1 < w) e[y * w + x + 1] += err * 7 / 16;
+      if (y + 1 < h) {
+        if (x > 0) e[(y + 1) * w + x - 1] += err * 3 / 16;
+        e[(y + 1) * w + x] += err * 5 / 16;
+        if (x + 1 < w) e[(y + 1) * w + x + 1] += err / 16;
+      }
+    }
+}
+
+// What the reader showed before: progressive JPEG decoded at 1/8, scaled up,
+// 4 gray levels with Bayer dither.
+std::vector<uint8_t> legacyRender(const std::string& path, int tw, int th) {
+  std::vector<uint8_t> out;
+  HalFile f;
+  if (!Storage.openFileForRead("CAL", path, f)) return out;
+  const size_t size = f.size();
+  std::vector<uint8_t> data(size);
+  const bool ok = f.read(data.data(), size) == static_cast<int>(size);
+  f.close();
+  if (!ok) return out;
+  auto jpeg = std::make_unique<JPEGDEC>();
+  if (!jpeg->openRAM(data.data(), static_cast<int>(size), decodeDraw)) return out;
+  DecodeCtx ctx{nullptr, (jpeg->getWidth() + 7) / 8, (jpeg->getHeight() + 7) / 8};
+  std::vector<uint8_t> small(static_cast<size_t>(ctx.w) * ctx.h, 255);
+  ctx.buf = small.data();
+  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+  jpeg->setUserPointer(&ctx);
+  jpeg->decode(0, 0, JPEG_SCALE_EIGHTH);
+  jpeg->close();
+  out.resize(static_cast<size_t>(tw) * th);
+  for (int y = 0; y < th; ++y)
+    for (int x = 0; x < tw; ++x) {
+      const uint8_t g = small[(y * ctx.h / th) * ctx.w + x * ctx.w / tw];
+      out[y * tw + x] = static_cast<uint8_t>(applyBayerDither4Level(g, x, y) * 85);
+    }
+  return out;
+}
+
+struct BookVariant {
+  const char* label;
+  float gamma;  // 0 = no levels/gamma
+  float sharpen;
+  bool diffuse;
+};
+
+void runBookImagePage(GfxRenderer& renderer, bool quality, const std::string& path, int imgW, int imgH) {
+  const int W = renderer.getScreenWidth(), H = renderer.getScreenHeight();
+  const int margin = 8, cols = 2, rows = 4, top = 28, labelH = 20;
+  const int tileW = (W - (cols + 1) * margin) / cols;
+  const int tileH = (H - top) / rows - labelH - 6;
+  static const BookVariant variants[] = {
+      {"A  now: 1/8 decode, 4 gray", -1, 0, false}, {"B  full, 16 gray, as is", 0, 0, false},
+      {"C  full + levels, gamma 1.3", 1.3f, 0, false}, {"D  full + levels, gamma 1.6", 1.6f, 0, false},
+      {"E  full + levels, gamma 2.0", 2.0f, 0, false}, {"F  D + sharpen", 1.6f, 0.8f, false},
+      {"G  D + 16-level diffusion", 1.6f, 0, true},     {"H  D + sharpen + diffusion", 1.6f, 0.8f, true},
+  };
+
+  renderer.setRenderMode(GfxRenderer::BW);
+  renderer.clearScreen();
+  renderer.drawText(SMALL_FONT_ID, margin, 6,
+                    quality ? "Book image options (QUALITY waveform)" : "Book image options (TEXT waveform)");
+  for (int i = 0; i < 8; ++i) {
+    const int x = margin + (i % cols) * (tileW + margin);
+    const int y = top + (i / cols) * (tileH + labelH + 6);
+    renderer.drawRect(x - 1, y - 1, tileW + 2, tileH + 2);
+    renderer.drawText(SMALL_FONT_ID, x, y + tileH + 2, variants[i].label);
+  }
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+
+  uint8_t* raw = Gray8ImageCache::decodeRaw(path, imgW, imgH);
+  if (!raw) {
+    LOG_ERR("CAL", "Full decode failed: %s", path.c_str());
+    return;
+  }
+  const int cx = std::max(0, (imgW - tileW) / 2), cy = std::max(0, (imgH - tileH) / 2);
+  auto crop = [&](const uint8_t* img) {
+    std::vector<uint8_t> t(static_cast<size_t>(tileW) * tileH, 255);
+    for (int y = 0; y < tileH && cy + y < imgH; ++y)
+      for (int x = 0; x < tileW && cx + x < imgW; ++x) t[y * tileW + x] = img[(cy + y) * imgW + cx + x];
+    return t;
+  };
+  const auto legacy = legacyRender(path, imgW, imgH);
+  for (int i = 0; i < 8; ++i) {
+    const auto& v = variants[i];
+    std::vector<uint8_t> tile;
+    if (v.gamma < 0) {
+      if (legacy.empty()) continue;
+      tile = crop(legacy.data());
+    } else {
+      std::vector<uint8_t> full(raw, raw + static_cast<size_t>(imgW) * imgH);
+      if (v.gamma > 0) Gray8ImageCache::toneMap(full.data(), full.size(), v.gamma);
+      tile = crop(full.data());
+      if (v.sharpen > 0) sharpen(tile, tileW, tileH, v.sharpen);
+      if (v.diffuse) diffuse16(tile, tileW, tileH);
+    }
+    const int x = margin + (i % cols) * (tileW + margin);
+    const int y = top + (i / cols) * (tileH + labelH + 6);
+    renderer.displayGray8(x, y, tileW, tileH, tile.data(), quality);
+    LOG_INF("CAL", "%s pushed", v.label);
+  }
+  free(raw);
+}
+#endif
+
 }  // namespace
 
 void runDisplayCalibration(GfxRenderer& renderer, bool textPage, bool quality) {
@@ -299,4 +431,12 @@ void runDisplayCalibration(GfxRenderer& renderer, bool textPage, bool quality) {
   } else {
     runImagePage(renderer, quality);
   }
+}
+
+void runBookImageCalibration(GfxRenderer& renderer, const std::string& path, int width, int height, bool quality) {
+#if EPUB_IMAGE_GRAY8
+  runBookImagePage(renderer, quality, path, width, height);
+#else
+  (void)renderer, (void)path, (void)width, (void)height, (void)quality;
+#endif
 }

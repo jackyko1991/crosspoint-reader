@@ -1665,13 +1665,15 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   if (trueGray) {
     // "Loading" badge: tells the reader a sharper version is on its way; the
     // gray pass redraws the whole page without it.
+    // Top centre, in the reader's own font so it reads like page text.
     const char* label = tr(STR_LOADING_POPUP);
-    const int bw = renderer.getTextWidth(SMALL_FONT_ID, label) + 12;
-    const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 6;
-    const int bx = renderer.getScreenWidth() - bw - 4;
-    renderer.fillRect(bx, 2, bw, bh, false);
-    renderer.drawRect(bx, 2, bw, bh, true);
-    renderer.drawText(SMALL_FONT_ID, bx + 6, 5, label, true);
+    const int bw = renderer.getTextWidth(fontId, label) + 24;
+    const int bh = renderer.getLineHeight(fontId) + 10;
+    const int bx = (renderer.getScreenWidth() - bw) / 2;
+    const int by = 2;
+    renderer.fillRect(bx, by, bw, bh, false);
+    renderer.drawRect(bx, by, bw, bh, true);
+    renderer.drawText(fontId, bx + 12, by + 5, label, true);
   }
   const auto tBwRender = millis();
 

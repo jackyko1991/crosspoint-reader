@@ -528,6 +528,14 @@ void loop() {
         static const BatteryMonitor battery;
         battery.configureGaugeCapacity(static_cast<uint16_t>(cmd.substring(9).toInt()));
         battery.logDiagnostics();
+      } else if (cmd.startsWith("CALIBRATE IMG ")) {
+        // CALIBRATE IMG <path> <w> <h> [Q]
+        char path[160] = {};
+        int w = 0, h = 0;
+        if (sscanf(cmd.c_str() + 14, "%159s %d %d", path, &w, &h) == 3 && w > 0 && h > 0) {
+          RenderLock lock;
+          runBookImageCalibration(renderer, path, w, h, cmd.endsWith(" Q"));
+        }
       } else if (cmd.startsWith("CALIBRATE")) {
         // Developer display calibration screens (see util/DisplayCalibration.h).
         RenderLock lock;

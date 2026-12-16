@@ -144,6 +144,13 @@ struct DirectPixelWriter {
     if (colStart > colEnd) colStart = colEnd;
   }
 
+  // GRAY8 mode only: write a full 8-bit luminance value.
+  inline void writeGray8(int logicalX, uint8_t g) const {
+    const int gx = rowPhyXBase + logicalX * phyXStepX;
+    const int gy = rowPhyYBase + logicalX * phyYStepX;
+    if (gray8 && static_cast<unsigned>(gy) < static_cast<unsigned>(clipRows)) gray8[gy * phyW + gx] = g;
+  }
+
   // Write a single 2-bit dithered pixel value to the framebuffer.
   // Must be called after beginRow() for the current row.
   // No bounds checking — caller guarantees coordinates are valid.
