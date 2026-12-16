@@ -216,7 +216,7 @@ const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, co
   int fallbackId = -1;
   if (resolvedFontId != requestedFontId) {
     fallbackId = requestedFontId;
-  } else if (sdCardFonts_.count(resolvedFontId) > 0) {
+  } else {
     const auto cached = glyphFallbackCache_.find(resolvedFontId);
     if (cached != glyphFallbackCache_.end()) {
       fallbackId = cached->second;
@@ -227,15 +227,17 @@ const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, co
         const int target = selfData->ascender;
         int bestDiff = 1 << 30;
         for (const auto& entry : fontMap) {
-          if (sdCardFonts_.count(entry.first) > 0) continue;
+          if (entry.first == resolvedFontId || sdCardFonts_.count(entry.first) > 0) continue;
           const EpdFontData* d = entry.second.getData(EpdFontFamily::REGULAR);
-          if (!d) continue;
+          // SD fonts (loaded per page, on-demand miss handler) are not usable
+          // fallbacks: only flash-resident built-ins are.
+          if (!d || d->glyphMissHandler != nullptr) continue;
           const int diff = std::abs(static_cast<int>(d->ascender) - target);
           if (diff < bestDiff) bestDiff = diff, fallbackId = entry.first;
         }
       }
       glyphFallbackCache_[resolvedFontId] = fallbackId;
-      LOG_INF("GFX", "Glyph fallback for SD font %d: font %d", resolvedFontId, fallbackId);
+      LOG_INF("GFX", "Glyph fallback for font %d: font %d", resolvedFontId, fallbackId);
     }
   }
   if (fallbackId < 0 || fallbackId == resolvedFontId) return nullptr;
@@ -664,7 +666,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
     const EpdFontFamily* drawFont = &font;
-    if (!glyph && !font.hasCodepoint(cp, style)) {
+    if (!glyph) {
       if (!glyphFallbackResolved) {
         glyphFallback = glyphFallbackFor(fontId, resolvedFontId);
         glyphFallbackResolved = true;
@@ -2030,7 +2032,7 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
       int32_t advFP = sdIt->second->getAdvance(cp, styleIdx);
       if (advFP == 0 && !utf8IsCombiningMark(cp)) {
         const EpdGlyph* glyph = font.getGlyph(cp, style);
-        if (!glyph && !font.hasCodepoint(cp, style)) {
+        if (!glyph) {
           if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
         }
         advFP = glyph ? glyph->advanceX : 0;
@@ -2069,7 +2071,7 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
     }
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
-    if (!glyph && !font.hasCodepoint(cp, style)) {
+    if (!glyph) {
       if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
     }
     prevAdvanceFP = glyph ? glyph->advanceX : 0;
@@ -2258,6 +2260,27 @@ bool GfxRenderer::displayGray8Buffer(bool quality) {
   if (!gray8Buf_) return false;
   return display.displayGray8Region(gray8Buf_, 0, 0, static_cast<uint16_t>(panelWidth),
                                     static_cast<uint16_t>(panelHeight), quality);
+}
+
+bool GfxRenderer::displayGray8BufferRegion(int x, int y, int w, int h, bool fast) {
+  renderMode = BW;
+  if (!gray8Buf_ || w <= 0 || h <= 0) return false;
+  int ax, ay, bx, by;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + w - 1, y + h - 1, &bx, &by, panelWidth, panelHeight);
+  const int x0 = std::max(0, std::min(ax, bx)), x1 = std::min<int>(panelWidth - 1, std::max(ax, bx));
+  const int y0 = std::max(0, std::min(ay, by)), y1 = std::min<int>(panelHeight - 1, std::max(ay, by));
+  if (x1 < x0 || y1 < y0) return false;
+  const int pw = x1 - x0 + 1, ph = y1 - y0 + 1;
+  auto* phys = static_cast<uint8_t*>(malloc(static_cast<size_t>(pw) * ph));
+  if (!phys) return false;
+  for (int row = 0; row < ph; ++row) {
+    memcpy(phys + static_cast<size_t>(row) * pw, gray8Buf_ + static_cast<size_t>(y0 + row) * panelWidth + x0, pw);
+  }
+  const bool ok = display.displayGray8Region(phys, static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
+                                             static_cast<uint16_t>(pw), static_cast<uint16_t>(ph), fast ? 2 : 0);
+  free(phys);
+  return ok;
 }
 
 void GfxRenderer::blendGray8Pixel(int x, int y, uint8_t gray, bool black) const {
