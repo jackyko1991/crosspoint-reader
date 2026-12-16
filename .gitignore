@@ -35,3 +35,6 @@ flake.*
 
 # Local font/toolchain workspace
 .pio-toolchain/
+
+# pixi environment (recreate with `pixi install`)
+.pixi/
