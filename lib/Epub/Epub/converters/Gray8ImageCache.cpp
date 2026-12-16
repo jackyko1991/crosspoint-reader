@@ -56,7 +56,7 @@ constexpr uint8_t kMagic[4] = {'P', 'X', 'G', 2};
 constexpr size_t kHeaderSize = 10;
 constexpr uint8_t kToneTag = static_cast<uint8_t>(EPUB_IMAGE_GRAY8_GAMMA10);
 constexpr size_t kIoChunk = 4096;                  // SD I/O via an internal-RAM bounce buffer
-constexpr size_t kRamCacheBytes = 3u << 20;        // PSRAM kept for recently drawn images
+constexpr size_t kRamCacheBytes = 3u << 19;        // PSRAM kept for recently drawn images
 constexpr int kRamCacheEntries = 4;
 
 struct PsFree {
@@ -280,15 +280,25 @@ PsBuf decodeBaselineJpeg(uint8_t* data, size_t size, int tw, int th, int& ow, in
   return out;
 }
 
-PsBuf decodeWithStb(const uint8_t* data, size_t size, int& ow, int& oh) {
+PsBuf decodeWithStb(const uint8_t* data, size_t size, int tw, int th, int& ow, int& oh) {
   int w = 0, h = 0, comp = 0;
   if (!stbi_info_from_memory(data, static_cast<int>(size), &w, &h, &comp)) return nullptr;
-  if (static_cast<int64_t>(w) * h > 4000000) {  // ~4 MP: beyond what PSRAM can hold for a progressive decode
-    LOG_ERR("IMG", "gray8: %dx%d too large for full decode", w, h);
+  // Progressive JPEGs (luma-only path) can be decoded at 1/2, 1/4 or 1/8 size:
+  // pick the largest scale that still covers the target, so the box resample
+  // afterwards only shrinks. stb ignores the hint for PNG and baseline JPEG.
+  int scale = 1;
+  while (scale < 8 && (w + 2 * scale - 1) / (2 * scale) >= tw && (h + 2 * scale - 1) / (2 * scale) >= th) scale *= 2;
+  // Luma working set per pixel: 2 B (s=1) .. ~0.16 B (s=8) of coefficients +
+  // mask, plus the 1/s^2-size output. Beyond ~4 MP at full size PSRAM can't hold it.
+  const bool isJpeg = size > 2 && data[0] == 0xFF && data[1] == 0xD8;
+  if (static_cast<int64_t>(w) * h > 4000000LL * (isJpeg ? scale : 1)) {
+    LOG_ERR("IMG", "gray8: %dx%d too large for decode", w, h);
     return nullptr;
   }
   stbi__jpeg_luma_only_request = 1;  // patched stb: chroma of progressive JPEGs kept as masks only
+  stbi__jpeg_luma_scale_request = scale;
   uint8_t* px = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &comp, 1);
+  stbi__jpeg_luma_scale_request = 1;
   stbi__jpeg_luma_only_request = 0;
   if (!px) {
     LOG_ERR("IMG", "gray8: stb decode failed (%s), %u KB PSRAM free", stbi_failure_reason(),
@@ -381,7 +391,7 @@ PsBuf decodeRawImpl(const std::string& imagePath, int tw, int th) {
     full = decodeBaselineJpeg(file.get(), size, tw, th, sw, sh);
     if (full) via = "jpegdec";
   }
-  if (!full) full = decodeWithStb(file.get(), size, sw, sh);
+  if (!full) full = decodeWithStb(file.get(), size, tw, th, sw, sh);
   file.reset();
   if (!full) return nullptr;
   const auto t1 = millis();
@@ -395,6 +405,13 @@ PsBuf decodeRawImpl(const std::string& imagePath, int tw, int th) {
 
 PsBuf decodeImage(const std::string& imagePath, int tw, int th) {
   PsBuf out = decodeRawImpl(imagePath, tw, th);
+  if (!out) {
+    // PSRAM may be held by recently drawn images: drop them and retry once.
+    bool freed = false;
+    for (auto& e : ramCache)
+      if (e.buf) e.buf.reset(), freed = true;
+    if (freed) out = decodeRawImpl(imagePath, tw, th);
+  }
   if (out && EPUB_IMAGE_GRAY8_GAMMA10 > 0) {
     toneMapImpl(out.get(), static_cast<size_t>(tw) * th, EPUB_IMAGE_GRAY8_GAMMA10 / 10.0f);
   }

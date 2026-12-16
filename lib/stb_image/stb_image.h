@@ -2043,7 +2043,8 @@ typedef struct
       stbi_uc *linebuf;
       short   *coeff;   // progressive only
       int      coeff_w, coeff_h; // number of 8x8 coefficient blocks
-      unsigned long long *nz; // CROSSPOINT: luma-only progressive, per-block nonzero mask (chroma)
+      unsigned long long *nz; // CROSSPOINT: luma-only progressive, per-block nonzero mask (zigzag order)
+      int      coeff_stride; // CROSSPOINT: shorts stored per block when nz is set (0 = mask only)
    } img_comp[4];
 
    stbi__uint32   code_buffer; // jpeg entropy-coded buffer
@@ -2060,6 +2061,11 @@ typedef struct
    int            jfif;
    int            app14_color_transform; // Adobe APP14 tag
    int            rgb;
+
+   // CROSSPOINT: luma-only progressive decode straight into the 1-channel output
+   int            luma_direct;  // component 0 uses nz + compact coeffs, no pixel plane
+   int            scale_shift;  // 0..3: output is 1/(1<<scale_shift) of full size
+   signed char    lo_slot[64];  // zigzag index -> stored coefficient index, -1 = mask only
 
    int scan_n, order[4];
    int restart_interval, todo;
@@ -3022,23 +3028,227 @@ static void stbi__jpeg_reset(stbi__jpeg *j)
 // nonzero, so the bitstream is still parsed exactly). Cuts memory ~3x.
 static int stbi__jpeg_luma_only_request = 0;
 
-static short *stbi__prog_block(stbi__jpeg *z, int n, int bx, int by, short *tmp)
+// CROSSPOINT: downscale hint for luma-only progressive decodes: 1 (full size),
+// 2, 4 or 8. Only the top-left (8/s)x(8/s) coefficients of each luma block are
+// stored (plus the 64-bit nonzero mask the refinement scans need) and a
+// reduced IDCT produces a ceil(w/s) x ceil(h/s) result. Ignored (full size)
+// when the luma-direct path does not apply; the returned size tells.
+static int stbi__jpeg_luma_scale_request = 1;
+
+static int stbi__ctz32(unsigned int v)
 {
-   int k;
-   unsigned long long m;
-   if (!z->img_comp[n].nz) return z->img_comp[n].coeff + 64 * (bx + by * z->img_comp[n].coeff_w);
-   m = z->img_comp[n].nz[bx + by * z->img_comp[n].coeff_w];
-   for (k=0; k < 64; ++k) tmp[k] = (short) ((m >> k) & 1);
-   return tmp;
+#if defined(__GNUC__) || defined(__clang__)
+   return __builtin_ctz(v);
+#else
+   int n = 0; while (!(v & 1)) { v >>= 1; ++n; } return n;
+#endif
 }
 
-static void stbi__prog_store(stbi__jpeg *z, int n, int bx, int by, const short *tmp)
+static int stbi__ctz64(unsigned long long v)
+{
+   unsigned int lo = (unsigned int) v;
+   return lo ? stbi__ctz32(lo) : 32 + stbi__ctz32((unsigned int) (v >> 32));
+}
+
+static int stbi__popcount64(unsigned long long v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+   return __builtin_popcount((unsigned int) v) + __builtin_popcount((unsigned int) (v >> 32));
+#else
+   int n = 0; while (v) { v &= v - 1; ++n; } return n;
+#endif
+}
+
+// Read one correction bit for every set bit of nzr (ascending) and apply the
+// refinement to stored coefficients, or just skip the bits when the component
+// stores none. Bit order and count match the reference per-coefficient walk.
+static void stbi__prog_refine_bits(stbi__jpeg *j, unsigned long long nzr, short *c, const signed char *slot, short bit);
+
+// n (<= 24) bits, first one in the MSB, exactly as n calls of
+// stbi__jpeg_get_bit() would read them (including end-of-data behaviour).
+static unsigned int stbi__jpeg_get_bits_exact(stbi__jpeg *j, int n)
+{
+   unsigned int res = 0;
+   while (n > 0) {
+      int t;
+      if (j->code_bits < 1) stbi__grow_buffer_unsafe(j);
+      if (j->code_bits < 1) { res <<= 1; --n; continue; } // get_bit returns 0 without consuming
+      t = n < j->code_bits ? n : j->code_bits;
+      res = (res << t) | (j->code_buffer >> (32 - t));
+      j->code_buffer = t >= 32 ? 0 : j->code_buffer << t;
+      j->code_bits -= t;
+      n -= t;
+   }
+   return res;
+}
+
+// Skip n bits exactly as n calls of stbi__jpeg_get_bit() would.
+static void stbi__jpeg_skip_bits(stbi__jpeg *j, int n)
+{
+   while (n > 0) {
+      int t;
+      if (j->code_bits < 1) stbi__grow_buffer_unsafe(j);
+      if (j->code_bits < 1) { --n; continue; } // get_bit returns 0 without consuming
+      t = n < j->code_bits ? n : j->code_bits;
+      j->code_buffer = t >= 32 ? 0 : j->code_buffer << t;
+      j->code_bits -= t;
+      n -= t;
+   }
+}
+
+static void stbi__prog_refine_bits(stbi__jpeg *j, unsigned long long nzr, short *c, const signed char *slot, short bit)
+{
+   if (!c) {
+      stbi__jpeg_skip_bits(j, stbi__popcount64(nzr));
+      return;
+   }
+   while (nzr) {
+      int kk = stbi__ctz64(nzr);
+      nzr &= nzr - 1;
+      if (stbi__jpeg_get_bit(j) && slot[kk] >= 0) {
+         short *p = &c[slot[kk]];
+         if ((*p & bit)==0) {
+            if (*p > 0)
+               *p += bit;
+            else
+               *p -= bit;
+         }
+      }
+   }
+}
+
+// Masked progressive DC: c is the block's stored coefficients (NULL for a
+// mask-only component). Bit 0 of the mask means "c[0] is set and nonzero".
+static int stbi__prog_dc_masked(stbi__jpeg *z, int n, int bx, int by)
+{
+   int idx = bx + by * z->img_comp[n].coeff_w;
+   unsigned long long *m = &z->img_comp[n].nz[idx];
+   short dummy = 0, *d = &dummy;
+   if (z->img_comp[n].coeff) {
+      d = z->img_comp[n].coeff + (size_t) idx * z->img_comp[n].coeff_stride;
+      if (!(*m & 1)) d[0] = 0;
+   }
+   if (!stbi__jpeg_decode_block_prog_dc(z, d, &z->huff_dc[z->img_comp[n].hd], n)) return 0;
+   if (d != &dummy) {
+      if (d[0]) *m |= 1; else *m &= ~(unsigned long long) 1;
+   }
+   return 1;
+}
+
+// Same bitstream handling as stbi__jpeg_decode_block_prog_ac, but zero/nonzero
+// state lives in a zigzag-ordered 64-bit mask and only coefficients with a
+// slot >= 0 are stored. Refinement only branches on zero vs nonzero, and a
+// nonzero coefficient can never be refined back to zero, so the mask is exact.
+static int stbi__prog_ac_masked(stbi__jpeg *j, int n, int bx, int by, stbi__huffman *hac, stbi__int16 *fac)
 {
    int k;
-   unsigned long long m = 0;
-   if (!z->img_comp[n].nz) return;
-   for (k=0; k < 64; ++k) if (tmp[k]) m |= ((unsigned long long) 1) << k;
-   z->img_comp[n].nz[bx + by * z->img_comp[n].coeff_w] = m;
+   int idx = bx + by * j->img_comp[n].coeff_w;
+   unsigned long long *mp = &j->img_comp[n].nz[idx];
+   unsigned long long m;
+   short *c = j->img_comp[n].coeff ? j->img_comp[n].coeff + (size_t) idx * j->img_comp[n].coeff_stride : NULL;
+   const signed char *slot = j->lo_slot;
+   if (j->spec_start == 0) return stbi__err("can't merge dc and ac", "Corrupt JPEG");
+
+   if (j->succ_high == 0) {
+      int shift = j->succ_low;
+      if (j->eob_run) {
+         --j->eob_run;
+         return 1;
+      }
+      m = *mp;
+      k = j->spec_start;
+      do {
+         int cc,r,s,kk;
+         short v;
+         if (j->code_bits < 16) stbi__grow_buffer_unsafe(j);
+         cc = (j->code_buffer >> (32 - FAST_BITS)) & ((1 << FAST_BITS)-1);
+         r = fac[cc];
+         if (r) { // fast-AC path
+            k += (r >> 4) & 15; // run
+            s = r & 15; // combined length
+            if (s > j->code_bits) return stbi__err("bad huffman code", "Combined length longer than code bits available");
+            j->code_buffer <<= s;
+            j->code_bits -= s;
+            v = (short) ((r >> 8) * (1 << shift));
+         } else {
+            int rs = stbi__jpeg_huff_decode(j, hac);
+            if (rs < 0) return stbi__err("bad huffman code","Corrupt JPEG");
+            s = rs & 15;
+            r = rs >> 4;
+            if (s == 0) {
+               if (r < 15) {
+                  j->eob_run = (1 << r);
+                  if (r)
+                     j->eob_run += stbi__jpeg_get_bits(j, r);
+                  --j->eob_run;
+                  break;
+               }
+               k += 16;
+               continue;
+            }
+            k += r;
+            v = (short) (stbi__extend_receive(j,s) * (1 << shift));
+         }
+         kk = k > 63 ? 63 : k; // stbi__jpeg_dezigzag clamps overruns to 63
+         ++k;
+         if (v) m |= (unsigned long long) 1 << kk; else m &= ~((unsigned long long) 1 << kk);
+         if (c && slot[kk] >= 0) c[slot[kk]] = v;
+      } while (k <= j->spec_end);
+      *mp = m;
+   } else {
+      // refinement scan for these AC coefficients
+      short bit = (short) (1 << j->succ_low);
+      m = *mp;
+      unsigned long long endm = ~(unsigned long long) 0 >> (63 - j->spec_end);
+      if (j->eob_run) {
+         --j->eob_run;
+         stbi__prog_refine_bits(j, m & endm & (~(unsigned long long) 0 << j->spec_start), c, slot, bit);
+      } else {
+         k = j->spec_start;
+         do {
+            int r,s;
+            unsigned long long from, zeros;
+            int rs = stbi__jpeg_huff_decode(j, hac);
+            if (rs < 0) return stbi__err("bad huffman code","Corrupt JPEG");
+            s = rs & 15;
+            r = rs >> 4;
+            if (s == 0) {
+               if (r < 15) {
+                  j->eob_run = (1 << r) - 1;
+                  if (r)
+                     j->eob_run += stbi__jpeg_get_bits(j, r);
+                  r = 64; // force end of block
+               }
+            } else {
+               if (s != 1) return stbi__err("bad huffman code", "Corrupt JPEG");
+               if (stbi__jpeg_get_bit(j))
+                  s = bit;
+               else
+                  s = -bit;
+            }
+
+            // advance by r: pass r zero coefficients (each nonzero one passed
+            // takes a correction bit) and put s at the next zero one
+            from = endm & (~(unsigned long long) 0 << k); // k <= spec_end <= 63 here
+            zeros = r < 64 ? ~m & from : 0;
+            while (r-- > 0 && zeros) zeros &= zeros - 1;
+            if (zeros) {
+               int p = stbi__ctz64(zeros);
+               stbi__prog_refine_bits(j, m & from & ~(~(unsigned long long) 0 << p), c, slot, bit);
+               if (s) {
+                  m |= (unsigned long long) 1 << p;
+                  if (c && slot[p] >= 0) c[slot[p]] = (short) s;
+               }
+               k = p + 1;
+            } else {
+               stbi__prog_refine_bits(j, m & from, c, slot, bit);
+               k = j->spec_end + 1;
+            }
+         } while (k <= j->spec_end);
+      }
+      *mp = m;
+   }
+   return 1;
 }
 
 static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
@@ -3114,11 +3324,20 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
          int h = (z->img_comp[n].y+7) >> 3;
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
-               short tmp[64];
-               short *data = stbi__prog_block(z, n, i, j, tmp);
                // if we're out of data, just skip decoding this MCU
                // progressive coeffs got initialized at setup so this is fine
-               if (!z->nomore) {
+               if (z->img_comp[n].nz) {
+                  // CROSSPOINT: masked component (luma-only decode)
+                  if (!z->nomore) {
+                     if (z->spec_start == 0) {
+                        if (!stbi__prog_dc_masked(z, n, i, j)) return 0;
+                     } else {
+                        int ha = z->img_comp[n].ha;
+                        if (!stbi__prog_ac_masked(z, n, i, j, &z->huff_ac[ha], z->fast_ac[ha])) return 0;
+                     }
+                  }
+               } else if (!z->nomore) {
+                  short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
                   if (z->spec_start == 0) {
                      if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
                         return 0;
@@ -3127,7 +3346,6 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                      if (!stbi__jpeg_decode_block_prog_ac(z, data, &z->huff_ac[ha], z->fast_ac[ha]))
                         return 0;
                   }
-                  stbi__prog_store(z, n, i, j, data);
                }
                // every data block is an MCU, so countdown the restart interval
                if (--z->todo <= 0) {
@@ -3151,11 +3369,14 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                      for (x=0; x < z->img_comp[n].h; ++x) {
                         int x2 = (i*z->img_comp[n].h + x);
                         int y2 = (j*z->img_comp[n].v + y);
-                        short tmp[64];
-                        short *data = stbi__prog_block(z, n, x2, y2, tmp);
-                        if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
-                           return 0;
-                        stbi__prog_store(z, n, x2, y2, data);
+                        if (z->img_comp[n].nz) { // CROSSPOINT: masked component
+                           if (!stbi__prog_dc_masked(z, n, x2, y2))
+                              return 0;
+                        } else {
+                           short *data = z->img_comp[n].coeff + 64 * (x2 + y2 * z->img_comp[n].coeff_w);
+                           if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
+                              return 0;
+                        }
                      }
                   }
                }
@@ -3188,7 +3409,7 @@ static void stbi__jpeg_finish(stbi__jpeg *z)
       for (n=0; n < z->s->img_n; ++n) {
          int w = (z->img_comp[n].x+7) >> 3;
          int h = (z->img_comp[n].y+7) >> 3;
-         if (z->img_comp[n].nz) continue; // CROSSPOINT: luma-only, chroma never reconstructed
+         if (z->img_comp[n].nz) continue; // CROSSPOINT: masked comps: chroma never reconstructed, luma in load_jpeg_image
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
@@ -3439,7 +3660,44 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
       z->img_comp[i].coeff = 0;
       z->img_comp[i].raw_coeff = 0;
       z->img_comp[i].nz = NULL;
+      z->img_comp[i].coeff_stride = 0;
       z->img_comp[i].linebuf = NULL;
+      if (i == 0) {
+         z->luma_direct = z->progressive && stbi__jpeg_luma_only_request &&
+                          (s->img_n == 1 || (s->img_n == 3 && !(z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif)))) &&
+                          z->img_comp[0].h == h_max && z->img_comp[0].v == v_max;
+         z->scale_shift = 0;
+      }
+      if (i == 0 && z->luma_direct) {
+         // CROSSPOINT: luma of a luma-only progressive decode: zigzag nonzero mask
+         // per block plus only the coefficients the (possibly reduced) IDCT
+         // reads; no pixel plane (load_jpeg_image IDCTs into the output).
+         // Coefficients are only read where the mask says they were written,
+         // so the store needs no clearing.
+         int nn, k;
+         size_t blocks, mask_bytes;
+         z->scale_shift = stbi__jpeg_luma_scale_request >= 8 ? 3 : stbi__jpeg_luma_scale_request >= 4 ? 2 :
+                          stbi__jpeg_luma_scale_request >= 2 ? 1 : 0;
+         nn = 8 >> z->scale_shift;
+         for (k=0; k < 64; ++k) {
+            int d = stbi__jpeg_dezigzag[k], row = d >> 3, col = d & 7;
+            z->lo_slot[k] = (signed char) ((row < nn && col < nn) ? row * nn + col : -1);
+         }
+         z->img_comp[i].coeff_w = z->img_comp[i].w2 / 8;
+         z->img_comp[i].coeff_h = z->img_comp[i].h2 / 8;
+         z->img_comp[i].coeff_stride = nn * nn;
+         blocks = (size_t) z->img_comp[i].coeff_w * z->img_comp[i].coeff_h;
+         mask_bytes = blocks * sizeof(unsigned long long);
+         if (!stbi__mad3sizes_valid(z->img_comp[i].coeff_w, z->img_comp[i].coeff_h, (int) sizeof(unsigned long long) + nn * nn * (int) sizeof(short), 0))
+            return stbi__free_jpeg_components(z, i+1, stbi__err("too large", "Image too large to decode"));
+         z->img_comp[i].raw_coeff = stbi__malloc(mask_bytes + blocks * nn * nn * sizeof(short));
+         if (z->img_comp[i].raw_coeff == NULL)
+            return stbi__free_jpeg_components(z, i+1, stbi__err("outofmem", "Out of memory"));
+         z->img_comp[i].nz = (unsigned long long *) z->img_comp[i].raw_coeff;
+         z->img_comp[i].coeff = (short *) ((stbi_uc *) z->img_comp[i].raw_coeff + mask_bytes);
+         memset(z->img_comp[i].nz, 0, mask_bytes);
+         continue;
+      }
       if (i > 0 && z->progressive && stbi__jpeg_luma_only_request && s->img_n == 3 &&
           !(z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif))) {
          // CROSSPOINT: chroma of a luma-only progressive decode: mask only.
@@ -3984,6 +4242,95 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
+// CROSSPOINT: reduced-size IDCT (N = 4 or 2) from the top-left NxN
+// coefficients: the 8-point IDCT evaluated at the centres of NxN pixel groups,
+// i.e. a band-limited 8/N downscale. Constants: 2048 * C(u)/2 * cos(...):
+// 724 = cos(pi/4)/2, 946 = cos(pi/8)/2, 392 = cos(3pi/8)/2.
+static void stbi__idct_reduced(stbi_uc *out, int out_stride, const short *in, int nn)
+{
+   if (nn == 4) {
+      int t[16], i;
+      for (i=0; i < 4; ++i) { // columns
+         int e0 = (in[i] + in[8+i]) * 724, e1 = (in[i] - in[8+i]) * 724;
+         int o0 = in[4+i] * 946 + in[12+i] * 392, o1 = in[4+i] * 392 - in[12+i] * 946;
+         t[i]    = (e0 + o0 + 256) >> 9;
+         t[12+i] = (e0 - o0 + 256) >> 9;
+         t[4+i]  = (e1 + o1 + 256) >> 9;
+         t[8+i]  = (e1 - o1 + 256) >> 9;
+      }
+      for (i=0; i < 4; ++i, out += out_stride) { // rows
+         const int *r = t + 4*i;
+         int e0 = (r[0] + r[2]) * 724 + (128 << 13) + (1 << 12), e1 = (r[0] - r[2]) * 724 + (128 << 13) + (1 << 12);
+         int o0 = r[1] * 946 + r[3] * 392, o1 = r[1] * 392 - r[3] * 946;
+         out[0] = stbi__clamp((e0 + o0) >> 13);
+         out[3] = stbi__clamp((e0 - o0) >> 13);
+         out[1] = stbi__clamp((e1 + o1) >> 13);
+         out[2] = stbi__clamp((e1 - o1) >> 13);
+      }
+   } else { // nn == 2: in[] = {F00, F01, F10, F11} (row = vertical frequency)
+      int bias = (128 << 13) + (1 << 12);
+      int r00 = ((in[0] + in[2]) * 724 + 256) >> 9, r10 = ((in[0] - in[2]) * 724 + 256) >> 9;
+      int r01 = ((in[1] + in[3]) * 724 + 256) >> 9, r11 = ((in[1] - in[3]) * 724 + 256) >> 9;
+      out[0]            = stbi__clamp(((r00 + r01) * 724 + bias) >> 13);
+      out[1]            = stbi__clamp(((r00 - r01) * 724 + bias) >> 13);
+      out[out_stride]   = stbi__clamp(((r10 + r11) * 724 + bias) >> 13);
+      out[out_stride+1] = stbi__clamp(((r10 - r11) * 724 + bias) >> 13);
+   }
+}
+
+// CROSSPOINT: dequantize + IDCT the luma of a luma-direct decode straight into
+// the ow x oh 1-channel output (byte-identical to the plane+copy path at full
+// size). Dequantizing into a local block also avoids writing the coefficient
+// store back.
+static void stbi__jpeg_finish_luma_direct(stbi__jpeg *z, stbi_uc *output, int ow, int oh)
+{
+   int i,j,k,nn = 8 >> z->scale_shift;
+   int w = (z->img_comp[0].x+7) >> 3;
+   int h = (z->img_comp[0].y+7) >> 3;
+   int stride = z->img_comp[0].coeff_stride;
+   stbi__uint16 *dq = z->dequant[z->img_comp[0].tq];
+   for (j=0; j < h; ++j) {
+      for (i=0; i < w; ++i) {
+         STBI__SIMD_ALIGN(short, data[64]);
+         stbi_uc blk[64];
+         size_t idx = (size_t) i + (size_t) j * z->img_comp[0].coeff_w;
+         unsigned long long m = z->img_comp[0].nz[idx];
+         const short *c = z->img_comp[0].coeff + idx * stride;
+         int px = i * nn, py = j * nn, half;
+         if (px >= ow || py >= oh) continue; // cannot happen; defensive
+         if (nn == 1 || !(m & ~(unsigned long long) 1)) {
+            // DC only (or empty): the block is flat. For nn == 8 this is
+            // exactly what stbi__idct_block computes for a lone DC term.
+            int dc = (m & 1) ? (short) (c[0] * dq[0]) : 0;
+            stbi_uc v = nn == 8 ? stbi__clamp((dc * 16384 + 65536 + (128 << 17)) >> 17)
+                                : stbi__clamp(((dc + 4) >> 3) + 128);
+            int cw = ow - px < nn ? ow - px : nn, ch = oh - py < nn ? oh - py : nn;
+            for (k=0; k < ch; ++k) memset(output + (size_t) (py + k) * ow + px, v, cw);
+            continue;
+         }
+         memset(data, 0, sizeof(short) * stride);
+         for (half = 0; half < 2; ++half) {
+            unsigned int wbits = half ? (unsigned int) (m >> 32) : (unsigned int) m;
+            while (wbits) {
+               int kk = stbi__ctz32(wbits) + 32 * half;
+               int sl = z->lo_slot[kk];
+               wbits &= wbits - 1;
+               if (sl >= 0) data[sl] = (short) (c[sl] * dq[stbi__jpeg_dezigzag[kk]]);
+            }
+         }
+         if (px + nn <= ow && py + nn <= oh) {
+            if (nn == 8) z->idct_block_kernel(output + (size_t) py * ow + px, ow, data);
+            else stbi__idct_reduced(output + (size_t) py * ow + px, ow, data, nn);
+         } else {
+            int cw = ow - px < nn ? ow - px : nn, ch = oh - py < nn ? oh - py : nn;
+            if (nn == 8) z->idct_block_kernel(blk, 8, data);
+            else stbi__idct_reduced(blk, 8, data, nn);
+            for (k=0; k < ch; ++k) memcpy(output + (size_t) (py + k) * ow + px, blk + k * 8, cw);
+         }
+      }
+   }
+}
+
 static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
 {
    int n, decode_n, is_rgb;
@@ -3999,6 +4346,29 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
    n = req_comp ? req_comp : z->s->img_n >= 3 ? 3 : 1;
 
    is_rgb = z->s->img_n == 3 && (z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif));
+
+   // CROSSPOINT: masked components only support a 1-channel YCbCr/gray result
+   for (n=0; n < z->s->img_n; ++n) {
+      if (z->img_comp[n].nz && (req_comp != 1 || is_rgb)) {
+         stbi__cleanup_jpeg(z);
+         return stbi__errpuc("bad req_comp", "luma-only decode needs req_comp 1");
+      }
+   }
+   n = req_comp ? req_comp : z->s->img_n >= 3 ? 3 : 1;
+
+   if (z->luma_direct) {
+      int sc = z->scale_shift;
+      int ow = (int) ((z->s->img_x + (1u << sc) - 1) >> sc);
+      int oh = (int) ((z->s->img_y + (1u << sc) - 1) >> sc);
+      stbi_uc *output = (stbi_uc *) stbi__malloc_mad2(ow, oh, 0);
+      if (!output) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
+      stbi__jpeg_finish_luma_direct(z, output, ow, oh);
+      stbi__cleanup_jpeg(z);
+      *out_x = ow;
+      *out_y = oh;
+      if (comp) *comp = z->s->img_n >= 3 ? 3 : 1;
+      return output;
+   }
 
    if (z->s->img_n == 3 && n < 3 && !is_rgb)
       decode_n = 1;
