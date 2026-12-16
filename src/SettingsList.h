@@ -300,6 +300,8 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
 #if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
         SettingInfo::Toggle(StrId::STR_TRUE_GRAY, &CrossPointSettings::trueGrayRendering, "trueGrayRendering",
                             StrId::STR_CAT_DISPLAY),
+        SettingInfo::Toggle(StrId::STR_GRAY_QUICK_PREVIEW, &CrossPointSettings::grayQuickPreview, "grayQuickPreview",
+                            StrId::STR_CAT_DISPLAY),
         SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
                           {StrId::STR_SOFT, StrId::STR_MEDIUM, StrId::STR_DARK}, "textDarkness",
                           StrId::STR_CAT_DISPLAY),

@@ -1,5 +1,14 @@
 #pragma once
 
+// Plain list rows (chapters, settings, files). Boards with a touch panel can
+// raise these for easier tapping.
+#ifndef LYRA_LIST_ROW_HEIGHT
+#define LYRA_LIST_ROW_HEIGHT 40
+#endif
+#ifndef LYRA_LIST_TITLE_FONT_ID
+#define LYRA_LIST_TITLE_FONT_ID UI_10_FONT_ID
+#endif
+
 #include "components/themes/BaseTheme.h"
 
 class GfxRenderer;
@@ -15,7 +24,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .previewPadding = 12,
                                  .previewHeightPercent = 30,
                                  .contentSidePadding = 20,
-                                 .listRowHeight = 40,
+                                 .listRowHeight = LYRA_LIST_ROW_HEIGHT,
                                  .listWithSubtitleRowHeight = 60,
                                  .menuRowHeight = 64,
                                  .menuSpacing = 8,

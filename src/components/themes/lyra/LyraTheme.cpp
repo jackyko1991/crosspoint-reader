@@ -284,7 +284,8 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
 
   // Draw all items
   const auto pageStartIndex = selectedIndex / pageItems * pageItems;
-  int iconY = (rowSubtitle != nullptr) ? 16 : 10;
+  int iconY = (rowSubtitle != nullptr) ? 16 : std::max(0, (rowHeight - listIconSize) / 2);
+  const int valueFont = (rowSubtitle != nullptr) ? UI_10_FONT_ID : LYRA_LIST_TITLE_FONT_ID;
   for (int i = pageStartIndex; i < itemCount && i < pageStartIndex + pageItems; i++) {
     const int itemY = rect.y + (i % pageItems) * rowHeight;
     int rowTextWidth = textWidth;
@@ -294,20 +295,26 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
     std::string valueText = "";
     if (rowValue != nullptr) {
       valueText = rowValue(i);
-      valueText = renderer.truncatedText(UI_10_FONT_ID, valueText.c_str(), maxListValueWidth);
-      valueWidth = renderer.getTextWidth(UI_10_FONT_ID, valueText.c_str()) + hPaddingInSelection;
+      valueText = renderer.truncatedText(valueFont, valueText.c_str(), maxListValueWidth);
+      valueWidth = renderer.getTextWidth(valueFont, valueText.c_str()) + hPaddingInSelection;
       rowTextWidth -= valueWidth;
     }
 
     auto itemName = rowTitle(i);
-    auto item = renderer.truncatedText(UI_10_FONT_ID, itemName.c_str(), rowTextWidth);
-    renderer.drawText(UI_10_FONT_ID, textX, itemY + 7, item.c_str(), true);
+    // Subtitle rows keep the small title font; plain rows use the (possibly
+    // larger) list font, centred vertically in the row.
+    const int titleFont = (rowSubtitle != nullptr) ? UI_10_FONT_ID : LYRA_LIST_TITLE_FONT_ID;
+    const int titleY = (rowSubtitle != nullptr)
+                           ? itemY + 7
+                           : itemY + std::max(0, (rowHeight - renderer.getLineHeight(titleFont)) / 2);
+    auto item = renderer.truncatedText(titleFont, itemName.c_str(), rowTextWidth);
+    renderer.drawText(titleFont, textX, titleY, item.c_str(), true);
 
     // Apply checkerboard dither to create gray text effect for dimmed items
     if (rowDimmed && rowDimmed(i) && i != selectedIndex) {
-      const int titleWidth = renderer.getTextWidth(UI_10_FONT_ID, item.c_str());
-      const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-      for (int py = itemY + 7; py < itemY + 7 + lineH; py++)
+      const int titleWidth = renderer.getTextWidth(titleFont, item.c_str());
+      const int lineH = renderer.getLineHeight(titleFont);
+      for (int py = titleY; py < titleY + lineH; py++)
         for (int px = textX; px < textX + titleWidth; px++)
           if ((px + py) % 2 == 0) renderer.drawPixel(px, py, false);
     }
@@ -336,11 +343,11 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
             valueWidth + hPaddingInSelection, rowHeight, cornerRadius, Color::Black);
       }
 
-      int valueY = itemY + 6;
+      int valueY = itemY + std::max(0, (rowHeight - renderer.getLineHeight(valueFont)) / 2);
       if (rowSubtitle != nullptr) {
         valueY = itemY + 16;
       }
-      renderer.drawText(UI_10_FONT_ID, rect.x + contentWidth - LyraMetrics::values.contentSidePadding - valueWidth,
+      renderer.drawText(valueFont, rect.x + contentWidth - LyraMetrics::values.contentSidePadding - valueWidth,
                         valueY, valueText.c_str(), !(i == selectedIndex && highlightValue));
     }
   }

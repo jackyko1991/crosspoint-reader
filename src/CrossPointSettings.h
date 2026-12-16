@@ -219,6 +219,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Panels with true multi-level gray (LilyGo T5S3): after the fast B/W refresh,
   // redraw the page in real gray (anti-aliased text, 16-level images).
   uint8_t trueGrayRendering = 1;
+  // True gray page turns: 0 = one gray refresh (single flash); 1 = fast B/W
+  // preview first, then the gray redraw (faster first sight, two flashes).
+  uint8_t grayQuickPreview = 0;
   // Gray text darkness for true gray rendering (persisted by index).
   enum TEXT_DARKNESS { DARKNESS_SOFT = 0, DARKNESS_MEDIUM = 1, DARKNESS_DARK = 2, TEXT_DARKNESS_COUNT };
   uint8_t textDarkness = DARKNESS_MEDIUM;

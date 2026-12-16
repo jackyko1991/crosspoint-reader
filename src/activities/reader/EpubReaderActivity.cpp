@@ -1163,6 +1163,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   } else {
     orientedMarginBottom += std::max(SETTINGS.screenMargin, statusBarHeight);
   }
+  // True gray: reserve a strip between the text and the status bar for the
+  // "Loading" label shown until the gray pass lands.
+  if (SETTINGS.trueGrayRendering && renderer.supportsGray8()) {
+    orientedMarginBottom += renderer.getLineHeight(UI_10_FONT_ID) + 4;
+  }
 
   const uint16_t viewportWidth = renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight;
   const uint16_t viewportHeight = renderer.getScreenHeight() - orientedMarginTop - orientedMarginBottom;
@@ -1636,6 +1641,24 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // retained frame after a silent restart (for example, when returning from
   // KOReader sync), leaving the old UI mixed with the image.
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
+
+  // Single-refresh true gray: draw the page straight into the gray buffer and
+  // push it once (one flash) instead of a fast B/W preview followed by the
+  // gray redraw. Pages with images still to decode keep the preview so the
+  // text is readable while the image decodes.
+  if (trueGray && !SETTINGS.grayQuickPreview && !pageHasImagesNeedingDecode) {
+    uint8_t dark = 0, light = 0;
+    SETTINGS.textGrayLevels(dark, light);
+    if (renderer.beginGray8(dark, light)) {
+      page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+      renderStatusBar();
+      const auto tGrayRender = millis();
+      renderer.displayGray8Buffer();
+      LOG_DBG("ERS", "Page render (gray): prewarm=%lums render=%lums display=%lums", tPrewarm - t0,
+              tGrayRender - tPrewarm, millis() - tGrayRender);
+      return;
+    }
+  }
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
   const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
   const bool tiledGrayscale = needsAnyGrayscale && renderer.supportsStripGrayscale();
@@ -1665,15 +1688,14 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   if (trueGray) {
     // "Loading" badge: tells the reader a sharper version is on its way; the
     // gray pass redraws the whole page without it.
-    // Top centre, in the reader's own font so it reads like page text.
+    // "Loading" in the strip reserved between the text and the status bar
+    // (see render()), centred on the text column. Built-in UI font: the reader
+    // font is an SD font loaded only for the page's own glyphs.
     const char* label = tr(STR_LOADING_POPUP);
-    const int bw = renderer.getTextWidth(fontId, label) + 24;
-    const int bh = renderer.getLineHeight(fontId) + 10;
-    const int bx = (renderer.getScreenWidth() - bw) / 2;
-    const int by = 2;
-    renderer.fillRect(bx, by, bw, bh, false);
-    renderer.drawRect(bx, by, bw, bh, true);
-    renderer.drawText(fontId, bx + 12, by + 5, label, true);
+    const int lw = renderer.getTextWidth(UI_10_FONT_ID, label);
+    const int lx = (orientedMarginLeft + (renderer.getScreenWidth() - orientedMarginRight)) / 2 - lw / 2;
+    const int ly = renderer.getScreenHeight() - orientedMarginBottom + 2;
+    renderer.drawText(UI_10_FONT_ID, lx, ly, label, true);
   }
   const auto tBwRender = millis();
 
