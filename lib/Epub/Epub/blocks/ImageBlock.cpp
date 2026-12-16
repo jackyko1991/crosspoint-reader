@@ -91,6 +91,16 @@ void rememberImageFailure(const std::string& path) {
   failedImageHashes[failedImageCount++] = imagePathHash(path);
 }
 
+// Size of the extracted image file, or -1 when it does not exist.
+long imageFileSize(const std::string& path) {
+  if (!Storage.exists(path.c_str())) return -1;
+  HalFile file;
+  if (!Storage.openFileForRead("IMG", path, file)) return -1;
+  const long size = static_cast<long>(file.size());
+  file.close();
+  return size;
+}
+
 // --- Per-page-render RAM slot for the pixel cache ----------------------------
 // The tiled grayscale flow re-renders an image page once for the BW
 // double-refresh and again for every band of both gray planes, and each pass
@@ -384,8 +394,12 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   }
 
   // The build only header-probed the image for dimensions; pull the actual
-  // file out of the book now, on first visit to the page.
-  if (!srcPath.empty() && extractFn && !Storage.exists(imagePath.c_str())) {
+  // file out of the book now, on first visit to the page. A 0-byte file is a
+  // leftover from an interrupted/failed earlier extraction (crash or reset
+  // between create and write, or an older build's eager extraction): treat it
+  // as missing and extract again instead of failing on it forever.
+  if (!srcPath.empty() && extractFn && imageFileSize(imagePath) <= 0) {
+    Storage.remove(imagePath.c_str());
     LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
     if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
       LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
@@ -394,18 +408,20 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
 
   // No cache - need to decode the image
   // Check if image file exists
-  HalFile file;
-  if (!Storage.openFileForRead("IMG", imagePath, file)) {
+  const long fileSize = imageFileSize(imagePath);
+  if (fileSize < 0) {
     LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;
   }
-  size_t fileSize = file.size();
-  file.close();
 
   if (fileSize == 0) {
-    LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
+    LOG_ERR("IMG", "Image file is empty: %s (src %s)", imagePath.c_str(), srcPath.c_str());
+    // Don't leave the empty file behind: it would short-circuit lazy
+    // extraction on every later visit. Removing it lets the next reader
+    // session (the failure is remembered for this one) retry from the EPUB.
+    Storage.remove(imagePath.c_str());
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;

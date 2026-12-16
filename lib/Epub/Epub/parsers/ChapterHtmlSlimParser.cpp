@@ -646,6 +646,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   }
                 } else {
                   LOG_ERR("EHP", "Failed to extract image");
+                  // Don't leave a truncated/empty file at this cache path: a
+                  // later rebuild reuses the same img_<spine>_<n> name, and the
+                  // lazy extractor skips paths that already exist.
+                  Storage.remove(cachedImagePath.c_str());
                 }
               }
 
