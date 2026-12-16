@@ -222,6 +222,7 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
 void SdCardFont::freeAll() {
   clearOverflow();
   releaseOverflowStorage();
+  releaseGlyphStore();
   clearPersistentCache();
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
     freeStyleAll(styles_[i]);
@@ -991,12 +992,38 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     freeStyleMiniData(s);
     return static_cast<int>(cpCount);
   }
-  for (uint32_t i = 0; i < validCount; i++) readOrder[i] = i;
-  std::sort(readOrder, readOrder + validCount,
+  // Glyph store hits are served from PSRAM; only misses go to SD (readOrder
+  // holds just the misses). A hit must carry a bitmap unless this prewarm is
+  // metadata-only.
+  uint8_t* storeHit = nullptr;
+  uint32_t missCount = validCount;
+  if (GLYPH_STORE_KB > 0 && ensureGlyphStore()) {
+    storeHit = new (std::nothrow) uint8_t[validCount];
+  }
+  if (storeHit) {
+    missCount = 0;
+    for (uint32_t i = 0; i < validCount; i++) {
+      const StoreEntry* e = storeFind(mappings[i].codepoint, styleIdx);
+      if (e && (metadataOnly || e->bmpOff != GLYPH_STORE_NO_BITMAP)) {
+        s.miniGlyphs[i] = e->glyph;
+        storeHit[i] = 1;
+      } else {
+        storeHit[i] = 0;
+        readOrder[missCount++] = i;
+      }
+    }
+  } else {
+    for (uint32_t i = 0; i < validCount; i++) readOrder[i] = i;
+  }
+  std::sort(readOrder, readOrder + missCount,
             [&](uint32_t a, uint32_t b) { return mappings[a].globalIndex < mappings[b].globalIndex; });
+  struct StoreHitGuard {
+    uint8_t*& p;
+    ~StoreHitGuard() { delete[] p; }
+  } storeHitGuard{storeHit};
 
   HalFile file;
-  if (!Storage.openFileForRead("SDCF", filePath_, file)) {
+  if (missCount > 0 && !Storage.openFileForRead("SDCF", filePath_, file)) {
     LOG_ERR("SDCF", "Failed to reopen .cpfont for prewarm (style %u)", styleIdx);
     delete[] readOrder;
     delete[] mappings;
@@ -1014,7 +1041,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   // decodes to a garbage EpdGlyph with a massive advanceX, inflating any word
   // containing that codepoint beyond page width).
   int32_t lastReadIndex = INT32_MIN;
-  for (uint32_t i = 0; i < validCount; i++) {
+  for (uint32_t i = 0; i < missCount; i++) {
     uint32_t mapIdx = readOrder[i];
     int32_t gIdx = mappings[mapIdx].globalIndex;
 
@@ -1038,6 +1065,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       return static_cast<int>(cpCount);
     }
     lastReadIndex = gIdx;
+    if (storeHit && metadataOnly) storeInsert(mappings[mapIdx].codepoint, styleIdx, s.miniGlyphs[mapIdx], nullptr);
   }
 
   uint32_t totalBitmapSize = 0;
@@ -1057,18 +1085,31 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     }
     s.miniBitmapUsed = totalBitmapSize;  // underuse-hysteresis signal for resetStyleMiniData
 
+    uint32_t miniBitmapOffset = 0;
+    // Store hits: copy bitmaps from PSRAM.
+    if (storeHit) {
+      for (uint32_t i = 0; i < validCount; i++) {
+        if (!storeHit[i]) continue;
+        EpdGlyph& glyph = s.miniGlyphs[i];
+        const StoreEntry* e = storeFind(mappings[i].codepoint, styleIdx);
+        if (glyph.dataLength > 0) memcpy(s.miniBitmap + miniBitmapOffset, storeArena_ + e->bmpOff, glyph.dataLength);
+        glyph.dataOffset = miniBitmapOffset;
+        miniBitmapOffset += glyph.dataLength;
+      }
+    }
+
     // Read bitmap data sorted by file offset
-    std::sort(readOrder, readOrder + validCount,
+    std::sort(readOrder, readOrder + missCount,
               [&](uint32_t a, uint32_t b) { return s.miniGlyphs[a].dataOffset < s.miniGlyphs[b].dataOffset; });
 
-    uint32_t miniBitmapOffset = 0;
     uint32_t lastBitmapEnd = UINT32_MAX;
-    for (uint32_t i = 0; i < validCount; i++) {
+    for (uint32_t i = 0; i < missCount; i++) {
       uint32_t mapIdx = readOrder[i];
       EpdGlyph& glyph = s.miniGlyphs[mapIdx];
 
       if (glyph.dataLength == 0) {
         glyph.dataOffset = miniBitmapOffset;
+        if (storeHit) storeInsert(mappings[mapIdx].codepoint, styleIdx, glyph, nullptr);
         continue;
       }
 
@@ -1094,8 +1135,13 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       lastBitmapEnd = fileOff + glyph.dataLength;
 
       glyph.dataOffset = miniBitmapOffset;
+      if (storeHit) storeInsert(mappings[mapIdx].codepoint, styleIdx, glyph, s.miniBitmap + miniBitmapOffset);
       miniBitmapOffset += glyph.dataLength;
     }
+  }
+  if (storeHit && validCount > 0) {
+    LOG_DBG("SDCF", "Prewarm style %u: %u glyphs, %u from store, %u from SD (store %u glyphs, %u KB)", styleIdx,
+            validCount, validCount - missCount, missCount, storeCount_, storeArenaUsed_ >> 10);
   }
 
   uint32_t sdTime = millis() - sdStart;
@@ -1564,6 +1610,76 @@ bool SdCardFont::ensureOverflowStorage() {
 #endif
   LOG_INF("SDCF", "Overflow cache: %u glyphs (%s)", OVERFLOW_CAPACITY, inPsram ? "PSRAM" : "internal RAM");
   return true;
+}
+
+// --- Persistent prewarm glyph store ---
+
+bool SdCardFont::ensureGlyphStore() {
+  if (GLYPH_STORE_KB == 0 || storeFailed_) return false;
+  if (store_ && storeArena_) return true;
+  store_ = static_cast<StoreEntry*>(overflowCalloc(GLYPH_STORE_SLOTS, sizeof(StoreEntry)));
+  storeArena_ = static_cast<uint8_t*>(overflowAlloc(GLYPH_STORE_KB * 1024u));
+  if (!store_ || !storeArena_) {
+    LOG_ERR("SDCF", "Glyph store: allocation failed (%u KB)", GLYPH_STORE_KB);
+    releaseGlyphStore();
+    storeFailed_ = true;
+    return false;
+  }
+  storeCount_ = 0;
+  storeArenaUsed_ = 0;
+  LOG_INF("SDCF", "Glyph store: %u slots, %u KB bitmaps", GLYPH_STORE_SLOTS, GLYPH_STORE_KB);
+  return true;
+}
+
+void SdCardFont::releaseGlyphStore() {
+  free(store_);
+  store_ = nullptr;
+  free(storeArena_);
+  storeArena_ = nullptr;
+  storeCount_ = 0;
+  storeArenaUsed_ = 0;
+}
+
+SdCardFont::StoreEntry* SdCardFont::storeFind(uint32_t codepoint, uint8_t styleIdx) const {
+  if (!store_) return nullptr;
+  const uint32_t key = overflowKey(codepoint, styleIdx) | 0x80000000u;
+  constexpr uint32_t mask = GLYPH_STORE_SLOTS - 1;
+  for (uint32_t i = overflowHash(key) & mask;; i = (i + 1) & mask) {
+    StoreEntry& e = store_[i];
+    if (e.key == 0) return nullptr;
+    if (e.key == key) return &e;
+  }
+}
+
+void SdCardFont::storeInsert(uint32_t codepoint, uint8_t styleIdx, const EpdGlyph& glyph, const uint8_t* bitmap) {
+  if (!ensureGlyphStore()) return;
+  const uint32_t key = overflowKey(codepoint, styleIdx) | 0x80000000u;
+  constexpr uint32_t mask = GLYPH_STORE_SLOTS - 1;
+  StoreEntry* slot = nullptr;
+  for (uint32_t i = overflowHash(key) & mask;; i = (i + 1) & mask) {
+    StoreEntry& e = store_[i];
+    if (e.key == key) {
+      slot = &e;  // upgrade (e.g. metadata-only -> with bitmap)
+      break;
+    }
+    if (e.key == 0) {
+      if (storeCount_ >= GLYPH_STORE_SLOTS * 3 / 4) return;  // full: keep probe chains short
+      slot = &e;
+      slot->key = key;
+      slot->bmpOff = GLYPH_STORE_NO_BITMAP;
+      storeCount_++;
+      break;
+    }
+  }
+  slot->glyph = glyph;
+  if (bitmap && slot->bmpOff == GLYPH_STORE_NO_BITMAP && glyph.dataLength > 0 &&
+      storeArenaUsed_ + glyph.dataLength <= GLYPH_STORE_KB * 1024u) {
+    memcpy(storeArena_ + storeArenaUsed_, bitmap, glyph.dataLength);
+    slot->bmpOff = storeArenaUsed_;
+    storeArenaUsed_ += glyph.dataLength;
+  } else if (glyph.dataLength == 0) {
+    slot->bmpOff = 0;  // nothing to store; counts as "has bitmap"
+  }
 }
 
 void SdCardFont::releaseOverflowStorage() {

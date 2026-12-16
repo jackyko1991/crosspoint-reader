@@ -24,6 +24,9 @@
 #ifndef SDCARD_FONT_OVERFLOW_CAPACITY
 #define SDCARD_FONT_OVERFLOW_CAPACITY 8
 #endif
+#ifndef SDCARD_FONT_GLYPH_STORE_KB
+#define SDCARD_FONT_GLYPH_STORE_KB 0
+#endif
 
 constexpr uint32_t sdCardFontOverflowIndexSize(uint32_t capacity) {
   uint32_t n = 16;
@@ -284,6 +287,30 @@ class SdCardFont {
   void overflowIndexInsert(uint32_t slot);
   void overflowIndexErase(uint32_t slot);
   const OverflowEntry* overflowEntryFor(const EpdGlyph* glyph) const;
+
+  // Persistent prewarm glyph store (PSRAM). Every page turn rebuilds the
+  // per-page mini font, which for CJK text means hundreds of scattered SD
+  // reads (~0.6-1.1 s). With the store, glyphs read once are kept (metadata +
+  // bitmap) for the life of the loaded font, so the rebuild becomes memory
+  // copies and only genuinely new characters touch the SD card. Size in KB of
+  // bitmap arena; 0 disables. Set per board in build flags.
+  static constexpr uint32_t GLYPH_STORE_KB = SDCARD_FONT_GLYPH_STORE_KB;
+  static constexpr uint32_t GLYPH_STORE_SLOTS = 4096;  // power of two, <= 75% filled
+  static constexpr uint32_t GLYPH_STORE_NO_BITMAP = 0xFFFFFFFFu;
+  struct StoreEntry {
+    uint32_t key;     // (codepoint << 2 | style) | 0x80000000, 0 = empty
+    uint32_t bmpOff;  // offset in arena, GLYPH_STORE_NO_BITMAP = metadata only
+    EpdGlyph glyph;
+  };
+  StoreEntry* store_ = nullptr;
+  uint8_t* storeArena_ = nullptr;
+  uint32_t storeCount_ = 0;
+  uint32_t storeArenaUsed_ = 0;
+  bool storeFailed_ = false;
+  bool ensureGlyphStore();
+  void releaseGlyphStore();
+  StoreEntry* storeFind(uint32_t codepoint, uint8_t styleIdx) const;
+  void storeInsert(uint32_t codepoint, uint8_t styleIdx, const EpdGlyph& glyph, const uint8_t* bitmap);
 
   // Compact advance-only table for layout measurement (per-style).
   // Built by buildAdvanceTable(), queried by getAdvance().
