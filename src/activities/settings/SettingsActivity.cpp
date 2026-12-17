@@ -221,7 +221,7 @@ void SettingsActivity::loop() {
 
     int touchedSetting = -1;
     if (settingIndexFromPoint(tx, ty, touchedSetting)) {
-      if (selectedSettingIndex != touchedSetting) {
+      if (selectedSettingIndex != touchedSetting && !ButtonNavigator::touchSelectMode()) {
         selectedSettingIndex = touchedSetting;
         requestUpdate();
       }

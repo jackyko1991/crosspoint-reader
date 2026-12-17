@@ -38,6 +38,13 @@ class ButtonNavigator final {
   void onPreviousContinuous(const Callback& callback);
   void onContinuous(const Buttons& buttons, const Callback& callback);
 
+  // Touch-select mode (TOUCH_SELECT_SCROLL on a touch board): items are chosen by
+  // tapping, no row is highlighted, and the up/down buttons only page the list.
+  [[nodiscard]] static bool touchSelectMode();
+  // Recorded by the theme each time it lays out a list, so the index helpers
+  // below can turn an up/down press into a page scroll of that list.
+  static void noteListLayout(int itemCount, int pageItems);
+
   [[nodiscard]] static int nextIndex(int currentIndex, int totalItems);
   [[nodiscard]] static int previousIndex(int currentIndex, int totalItems);
 

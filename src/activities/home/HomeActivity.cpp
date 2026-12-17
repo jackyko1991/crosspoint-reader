@@ -315,7 +315,7 @@ void HomeActivity::loop() {
   int ty = 0;
   if (!recentBooks.empty() && mappedInput.wasScreenTouchDown(tx, ty) && tx >= 0 && tx < renderer.getScreenWidth() &&
       ty >= metrics.homeTopPadding && ty < metrics.homeTopPadding + metrics.homeCoverTileHeight) {
-    if (selectorIndex != 0) {
+    if (selectorIndex != 0 && !ButtonNavigator::touchSelectMode()) {
       selectorIndex = 0;
       requestUpdate();
     }
@@ -341,7 +341,7 @@ void HomeActivity::loop() {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
     if (menuTouch == MappedInputManager::RowTouch::Down) {
-      if (selectorIndex != touchedIndex) {
+      if (selectorIndex != touchedIndex && !ButtonNavigator::touchSelectMode()) {
         selectorIndex = touchedIndex;
         requestUpdate();
       }

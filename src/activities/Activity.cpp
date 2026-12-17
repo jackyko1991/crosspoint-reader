@@ -1,5 +1,7 @@
 #include "Activity.h"
 
+#include "util/ButtonNavigator.h"
+
 #include "ActivityManager.h"
 
 void Activity::onEnter() { LOG_DBG("ACT", "Entering activity: %s", name.c_str()); }
@@ -27,7 +29,7 @@ Activity::ListTouchResult Activity::handleListTouch(int& selectedIndex, const in
                                                     const int listHeight, const bool hasSubtitle) {
   int touched = -1;
   if (mappedInput.wasListItemTouchedDown(touched, itemCount, selectedIndex, listTop, listHeight, hasSubtitle)) {
-    if (selectedIndex != touched) {
+    if (selectedIndex != touched && !ButtonNavigator::touchSelectMode()) {
       selectedIndex = touched;
       requestUpdate();
     }

@@ -49,6 +49,22 @@ MappedInputManager::Button MappedInputManager::mapScreenDirection(const Button b
   return directions[orientation][direction];
 }
 
+// The Home key set to the reader's page-up / page-turn action also moves the
+// selection up / down in menus.
+bool MappedInputManager::homeKeyActsAs(const Button button) const {
+  if (button == Button::NavPrevious) return SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP;
+  if (button == Button::NavNext) return SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN;
+  // Unassigned Home key (boards with only up/down hardware buttons): a tap is
+  // Select/Confirm.
+  if (button == Button::Confirm) return SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::IGNORE;
+  return false;
+}
+
+// Unassigned Home key held (~0.7 s): Back.
+bool MappedInputManager::homeKeyLongBack() const {
+  return SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::IGNORE && gpio.wasHomeKeyLongPressed();
+}
+
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
   const auto sideLayout = SETTINGS.sideButtonLayout;
 
@@ -96,15 +112,28 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
         default:
           return false;
       }
-    case Button::NavNext:
+    case Button::NavNext: {
       // Logical "next item" navigation: side Down + front Right, with the control axis flipped in
       // INVERTED / LANDSCAPE_CCW (frontButtonFollowOrientation) so it matches the rotated hint labels.
-      return isNavDirectionSwapped() ? (mapButton(Button::Up, fn) || mapButton(Button::Left, fn))
-                                     : (mapButton(Button::Down, fn) || mapButton(Button::Right, fn));
-    case Button::NavPrevious:
+      // Buttons the user set to the reader's page-turn / page-up actions (BOOT/Power, IO48) move
+      // the selection the same way in menus.
+      const bool io48Up = SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP;
+      const bool powerNext =
+          SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && mapButton(Button::Power, fn);
+      return powerNext || (isNavDirectionSwapped()
+                               ? (mapButton(Button::Up, fn) || mapButton(Button::Left, fn))
+                               : ((!io48Up && mapButton(Button::Down, fn)) || mapButton(Button::Right, fn)));
+    }
+    case Button::NavPrevious: {
       // Logical "previous item" navigation: side Up + front Left, axis-flipped in the same orientations.
-      return isNavDirectionSwapped() ? (mapButton(Button::Down, fn) || mapButton(Button::Right, fn))
-                                     : (mapButton(Button::Up, fn) || mapButton(Button::Left, fn));
+      const bool io48Up = SETTINGS.shortIo48Btn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP;
+      const bool powerPrev =
+          SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_UP && mapButton(Button::Power, fn);
+      return powerPrev || (isNavDirectionSwapped()
+                               ? (mapButton(Button::Down, fn) || mapButton(Button::Right, fn))
+                               : (mapButton(Button::Up, fn) || mapButton(Button::Left, fn) ||
+                                  (io48Up && mapButton(Button::Down, fn))));
+    }
     case Button::ScreenLeft:
     case Button::ScreenRight:
     case Button::ScreenUp:
@@ -316,12 +345,19 @@ bool MappedInputManager::wasHomeGesture() const {
 bool MappedInputManager::wasPressed(const Button button) const {
   if (button == Button::Back && wasBackGesture()) return true;
   if (button == Button::Home) return gpio.wasHomeKeyPressed();
+  if (button == Button::Back && homeKeyLongBack()) return true;
+  // Confirm fires on the tap (release) edge so a long press never selects.
+  if (homeKeyActsAs(button) &&
+      (button == Button::Confirm ? gpio.wasHomeKeyTapped() : gpio.wasHomeKeyPressed()))
+    return true;
   return mapButton(button, &HalGPIO::wasPressed);
 }
 
 bool MappedInputManager::wasReleased(const Button button) const {
   if (button == Button::Back && wasBackGesture()) return true;
   if (button == Button::Home) return gpio.wasHomeKeyTapped();
+  if (button == Button::Back && homeKeyLongBack()) return true;
+  if (homeKeyActsAs(button) && gpio.wasHomeKeyTapped()) return true;
   return mapButton(button, &HalGPIO::wasReleased);
 }
 

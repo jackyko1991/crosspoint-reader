@@ -59,9 +59,12 @@ const ThemeMetrics& UITheme::getMetrics() const {
   const bool touch = gpio.hasTouch();
   if (!metricsValid || touch != metricsForTouch) {
     adjustedMetrics = *currentMetrics;
+#if !HOME_KEY_NAV_HINT
+    // Touch boards without front buttons draw no hint strip.
     if (touch) {
       adjustedMetrics.buttonHintsHeight = 0;
     }
+#endif
     metricsForTouch = touch;
     metricsValid = true;
   }

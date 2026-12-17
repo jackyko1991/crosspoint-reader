@@ -87,6 +87,7 @@ class HalGPIO {
   // is the release edge of a press that didn't cross the long-press threshold.
   bool wasHomeKeyPressed() const;
   bool wasHomeKeyTapped() const;
+  bool wasHomeKeyLongPressed() const;
 
   // Verify power button was held long enough after wakeup.
   // Returns true if verification succeeded, false if device should return to sleep.

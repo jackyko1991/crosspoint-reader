@@ -5,13 +5,16 @@
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Logging.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "CrossPointSettings.h"
 #include "RecentBooksStore.h"
+#include "util/ButtonNavigator.h"
 #include "components/UITheme.h"
 #include "components/icons/book.h"
 #include "components/icons/book24.h"
@@ -248,6 +251,9 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
   int rowHeight =
       (rowSubtitle != nullptr) ? LyraMetrics::values.listWithSubtitleRowHeight : LyraMetrics::values.listRowHeight;
   int pageItems = rowHeight > 0 ? std::max(1, rect.height / rowHeight) : 1;
+  ButtonNavigator::noteListLayout(itemCount, pageItems);
+  // Touch-select mode: selectedIndex only picks the page; no row is highlighted.
+  const int highlightIndex = ButtonNavigator::touchSelectMode() ? -1 : selectedIndex;
 
   const int totalPages = (itemCount + pageItems - 1) / pageItems;
   if (totalPages > 1) {
@@ -267,9 +273,9 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
   int contentWidth =
       rect.width -
       (totalPages > 1 ? (LyraMetrics::values.scrollBarWidth + LyraMetrics::values.scrollBarRightOffset) : 1);
-  if (selectedIndex >= 0) {
+  if (highlightIndex >= 0) {
     renderer.fillRoundedRect(
-        rect.x + LyraMetrics::values.contentSidePadding, rect.y + selectedIndex % pageItems * rowHeight,
+        rect.x + LyraMetrics::values.contentSidePadding, rect.y + highlightIndex % pageItems * rowHeight,
         contentWidth - LyraMetrics::values.contentSidePadding * 2, rowHeight, cornerRadius, Color::LightGray);
   }
 
@@ -311,7 +317,7 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
     renderer.drawText(titleFont, textX, titleY, item.c_str(), true);
 
     // Apply checkerboard dither to create gray text effect for dimmed items
-    if (rowDimmed && rowDimmed(i) && i != selectedIndex) {
+    if (rowDimmed && rowDimmed(i) && i != highlightIndex) {
       const int titleWidth = renderer.getTextWidth(titleFont, item.c_str());
       const int lineH = renderer.getLineHeight(titleFont);
       for (int py = titleY; py < titleY + lineH; py++)
@@ -337,7 +343,7 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
 
     // Draw value
     if (!valueText.empty()) {
-      if (i == selectedIndex && highlightValue) {
+      if (i == highlightIndex && highlightValue) {
         renderer.fillRoundedRect(
             rect.x + contentWidth - LyraMetrics::values.contentSidePadding - hPaddingInSelection - valueWidth, itemY,
             valueWidth + hPaddingInSelection, rowHeight, cornerRadius, Color::Black);
@@ -348,7 +354,7 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
         valueY = itemY + 16;
       }
       renderer.drawText(valueFont, rect.x + contentWidth - LyraMetrics::values.contentSidePadding - valueWidth,
-                        valueY, valueText.c_str(), !(i == selectedIndex && highlightValue));
+                        valueY, valueText.c_str(), !(i == highlightIndex && highlightValue));
     }
   }
 }
@@ -356,6 +362,20 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
 void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                 const char* btn4) const {
   if (gpio.hasTouch()) {
+#if HOME_KEY_NAV_HINT
+    // Touch boards with only up/down hardware buttons: the Home key is
+    // Select (tap) / Back (hold) — say so in the reserved hint strip.
+    const bool hasActions = (btn1 && btn1[0]) || (btn2 && btn2[0]);
+    if (hasActions && SETTINGS.shortHomeBtn == CrossPointSettings::SHORT_PWRBTN::IGNORE) {
+      const GfxRenderer::Orientation orig = renderer.getOrientation();
+      renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+      const int pageHeight = renderer.getScreenHeight();
+      const int stripH = LyraMetrics::values.buttonHintsHeight;
+      const int y = pageHeight - stripH + (stripH - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_HOME_KEY_HINT));
+      renderer.setOrientation(orig);
+    }
+#endif
     return;
   }
 
@@ -504,7 +524,7 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
       coverRendered = coverBufferStored;  // Only consider it rendered if we successfully stored the buffer
     }
 
-    bool bookSelected = (selectorIndex == 0);
+    bool bookSelected = (selectorIndex == 0) && !ButtonNavigator::touchSelectMode();
 
     int tileX = LyraMetrics::values.contentSidePadding;
     int textWidth = tileWidth - 2 * hPaddingInSelection - LyraMetrics::values.verticalSpacing - coverWidth;
@@ -561,7 +581,7 @@ void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
                          rect.y + i * (LyraMetrics::values.menuRowHeight + LyraMetrics::values.menuSpacing), tileWidth,
                          LyraMetrics::values.menuRowHeight};
 
-    const bool selected = selectedIndex == i;
+    const bool selected = selectedIndex == i && !ButtonNavigator::touchSelectMode();
 
     if (selected) {
       renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, cornerRadius, Color::LightGray);

@@ -1,6 +1,49 @@
 #include "ButtonNavigator.h"
 
+#include <HalGPIO.h>
+
+#include <algorithm>
+
 const MappedInputManager* ButtonNavigator::mappedInput = nullptr;
+
+#ifndef TOUCH_SELECT_SCROLL
+#define TOUCH_SELECT_SCROLL 0
+#endif
+
+namespace {
+int listItemCount = -1;
+int listPageItems = 0;
+
+// Page-scroll step for touch-select mode. The caller's index space is either the
+// last drawn list itself, or that list behind one leading header slot (settings:
+// index 0 is the tab bar). Anything else (home menu, small pickers) has nothing
+// to scroll, so the index stays put.
+int touchScrollIndex(const int currentIndex, const int totalItems, const bool forward) {
+  int offset;
+  if (totalItems == listItemCount) {
+    offset = 0;
+  } else if (totalItems == listItemCount + 1) {
+    offset = 1;
+  } else {
+    return currentIndex;
+  }
+  if (listPageItems <= 0 || listItemCount <= listPageItems) return currentIndex;
+  const int listIndex = std::max(0, currentIndex - offset);
+  const int page = listIndex / listPageItems;
+  const int lastPage = (listItemCount - 1) / listPageItems;
+  if (forward) {
+    return page < lastPage ? (page + 1) * listPageItems + offset : currentIndex;
+  }
+  return page > 0 ? (page - 1) * listPageItems + offset : currentIndex;
+}
+}  // namespace
+
+bool ButtonNavigator::touchSelectMode() { return TOUCH_SELECT_SCROLL && gpio.hasTouch(); }
+
+void ButtonNavigator::noteListLayout(const int itemCount, const int pageItems) {
+  listItemCount = itemCount;
+  listPageItems = pageItems;
+}
 
 void ButtonNavigator::onNext(const Callback& callback) {
   onNextPress(callback);
@@ -75,6 +118,7 @@ bool ButtonNavigator::shouldNavigateContinuously() const {
 
 int ButtonNavigator::nextIndex(const int currentIndex, const int totalItems) {
   if (totalItems <= 0) return 0;
+  if (touchSelectMode()) return touchScrollIndex(currentIndex, totalItems, true);
 
   // Calculate the next index with wrap-around
   return (currentIndex + 1) % totalItems;
@@ -82,6 +126,7 @@ int ButtonNavigator::nextIndex(const int currentIndex, const int totalItems) {
 
 int ButtonNavigator::previousIndex(const int currentIndex, const int totalItems) {
   if (totalItems <= 0) return 0;
+  if (touchSelectMode()) return touchScrollIndex(currentIndex, totalItems, false);
 
   // Calculate the previous index with wrap-around
   return (currentIndex + totalItems - 1) % totalItems;
@@ -89,6 +134,7 @@ int ButtonNavigator::previousIndex(const int currentIndex, const int totalItems)
 
 int ButtonNavigator::nextPageIndex(const int currentIndex, const int totalItems, const int itemsPerPage) {
   if (totalItems <= 0 || itemsPerPage <= 0) return 0;
+  if (touchSelectMode()) return touchScrollIndex(currentIndex, totalItems, true);
 
   // When items fit on one page, use index navigation instead
   if (totalItems <= itemsPerPage) {
@@ -107,6 +153,7 @@ int ButtonNavigator::nextPageIndex(const int currentIndex, const int totalItems,
 
 int ButtonNavigator::previousPageIndex(const int currentIndex, const int totalItems, const int itemsPerPage) {
   if (totalItems <= 0 || itemsPerPage <= 0) return 0;
+  if (touchSelectMode()) return touchScrollIndex(currentIndex, totalItems, false);
 
   // When items fit on one page, use index navigation instead
   if (totalItems <= itemsPerPage) {
