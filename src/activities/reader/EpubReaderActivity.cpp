@@ -207,10 +207,10 @@ void EpubReaderActivity::onEnter() {
     }
   }
 
-  // Save current epub as last opened epub and add to recent books
+  // Save current epub as last opened epub and add to recent books. The SD
+  // writes (~0.4 s) wait until the first page is on screen (see loop/onExit).
   APP_STATE.openEpubPath = epub->getPath();
-  APP_STATE.saveToFile();
-  RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+  openStateSavePending = true;
 
   loadCachedBookmarks();
 
@@ -218,8 +218,16 @@ void EpubReaderActivity::onEnter() {
   requestUpdate();
 }
 
+void EpubReaderActivity::saveOpenState() {
+  if (!openStateSavePending || !epub) return;
+  openStateSavePending = false;
+  APP_STATE.saveToFile();
+  RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+}
+
 void EpubReaderActivity::onExit() {
   Activity::onExit();
+  saveOpenState();
 
   // The extractor holds a raw pointer to this activity's epub; drop it before
   // the activity (and the shared_ptr) goes away.
@@ -326,6 +334,8 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 #endif
 
 void EpubReaderActivity::loop() {
+  // First page is on screen: now persist "last opened book" + recents.
+  if (openStateSavePending && lastRenderCompleteMs != 0 && !RenderLock::peek()) saveOpenState();
   {
     int ix = 0, iy = 0;
     if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchDown(ix, iy) ||

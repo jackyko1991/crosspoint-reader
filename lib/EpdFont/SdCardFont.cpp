@@ -220,6 +220,7 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
 // --- Global free/cleanup ---
 
 void SdCardFont::freeAll() {
+  if (missFile_.isOpen()) missFile_.close();
   clearOverflow();
   releaseOverflowStorage();
   releaseGlyphStore();
@@ -1528,44 +1529,48 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   uint32_t slot = self->overflowNext_;
   bool wasAtCapacity = (self->overflowCount_ == OVERFLOW_CAPACITY);
 
-  // Read glyph metadata into temporary
-  HalFile file;
-  if (!Storage.openFileForRead("SDCF", self->filePath_, file)) {
-    LOG_ERR("SDCF", "Overflow: failed to open .cpfont");
-    return nullptr;
-  }
-
   EpdGlyph tempGlyph = {};
-  uint32_t glyphFileOff = s.glyphsFileOffset + static_cast<uint32_t>(globalIdx) * sizeof(EpdGlyph);
-  if (!file.seekSet(glyphFileOff)) {
-    LOG_ERR("SDCF", "Overflow: failed to seek to glyph for U+%04X style %u", codepoint, styleIdx);
-    file.close();
-    return nullptr;
-  }
-  if (file.read(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
-    LOG_ERR("SDCF", "Overflow: failed to read glyph metadata for U+%04X style %u", codepoint, styleIdx);
-    return nullptr;
-  }
-
-  // Read bitmap data into temporary (if any)
   uint8_t* tempBitmap = nullptr;
-  if (tempGlyph.dataLength > 0) {
-    tempBitmap = static_cast<uint8_t*>(overflowAlloc(tempGlyph.dataLength));
-    if (!tempBitmap) {
-      LOG_ERR("SDCF", "Overflow: failed to allocate %u bytes for U+%04X bitmap", tempGlyph.dataLength, codepoint);
+
+  // Persistent glyph store first: glyphs already prewarmed for a page (or
+  // loaded here before) need no SD I/O at all.
+  const StoreEntry* stored = self->storeFind(codepoint, styleIdx);
+  if (stored && (stored->bmpOff != GLYPH_STORE_NO_BITMAP || stored->glyph.dataLength == 0)) {
+    tempGlyph = stored->glyph;
+    if (tempGlyph.dataLength > 0) {
+      tempBitmap = static_cast<uint8_t*>(overflowAlloc(tempGlyph.dataLength));
+      if (!tempBitmap) return nullptr;
+      memcpy(tempBitmap, self->storeArena_ + stored->bmpOff, tempGlyph.dataLength);
+    }
+  } else {
+    // Keep the .cpfont open across misses: opening it costs ~10 ms per glyph.
+    if (!self->missFile_.isOpen() && !Storage.openFileForRead("SDCF", self->filePath_, self->missFile_)) {
+      LOG_ERR("SDCF", "Overflow: failed to open .cpfont");
       return nullptr;
     }
-    if (!file.seekSet(s.bitmapFileOffset + tempGlyph.dataOffset)) {
-      LOG_ERR("SDCF", "Overflow: failed to seek to bitmap for U+%04X", codepoint);
-      free(tempBitmap);
+    HalFile& file = self->missFile_;
+    const uint32_t glyphFileOff = s.glyphsFileOffset + static_cast<uint32_t>(globalIdx) * sizeof(EpdGlyph);
+    if (!file.seekSet(glyphFileOff) ||
+        file.read(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
+      LOG_ERR("SDCF", "Overflow: failed to read glyph metadata for U+%04X style %u", codepoint, styleIdx);
       file.close();
       return nullptr;
     }
-    if (file.read(tempBitmap, tempGlyph.dataLength) != static_cast<int>(tempGlyph.dataLength)) {
-      LOG_ERR("SDCF", "Overflow: failed to read bitmap for U+%04X", codepoint);
-      free(tempBitmap);
-      return nullptr;
+    if (tempGlyph.dataLength > 0) {
+      tempBitmap = static_cast<uint8_t*>(overflowAlloc(tempGlyph.dataLength));
+      if (!tempBitmap) {
+        LOG_ERR("SDCF", "Overflow: failed to allocate %u bytes for U+%04X bitmap", tempGlyph.dataLength, codepoint);
+        return nullptr;
+      }
+      if (!file.seekSet(s.bitmapFileOffset + tempGlyph.dataOffset) ||
+          file.read(tempBitmap, tempGlyph.dataLength) != static_cast<int>(tempGlyph.dataLength)) {
+        LOG_ERR("SDCF", "Overflow: failed to read bitmap for U+%04X", codepoint);
+        free(tempBitmap);
+        file.close();
+        return nullptr;
+      }
     }
+    self->storeInsert(codepoint, styleIdx, tempGlyph, tempBitmap);
   }
 
   // All reads succeeded — commit to slot and advance ring buffer

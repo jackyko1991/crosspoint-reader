@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <HalStorage.h>
+
 #include "EpdFont.h"
 #include "EpdFontData.h"
 
@@ -250,6 +252,7 @@ class SdCardFont {
   uint8_t styleCount_ = 0;
 
   char filePath_[128] = {};
+  HalFile missFile_;  // kept open across on-demand glyph loads (onGlyphMiss)
 
   // Overflow context: glyphMissHandler needs to know which style it's serving
   struct OverflowContext {

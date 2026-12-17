@@ -63,6 +63,8 @@ class EpubReaderActivity final : public Activity {
   int idlePrewarmSpine = -1;
   int idlePrewarmPage = -1;
   unsigned long lastRenderCompleteMs = 0;
+  bool openStateSavePending = false;  // APP_STATE/recents save deferred past first page
+  void saveOpenState();
   // Deferred true-gray pass: the fast B/W page is shown first (with a
   // "Loading" badge); the multi-level refresh only starts once no input has
   // arrived for READER_GRAY_IDLE_MS, so the next page turn never waits on it.
