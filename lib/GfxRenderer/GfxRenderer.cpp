@@ -212,6 +212,17 @@ int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const Epd
   return fontId;
 }
 
+namespace {
+// A glyph that exists but is empty (no advance, no bitmap) for a visible
+// character: some SD fonts carry such placeholders for scripts they do not
+// cover (e.g. Latin in a CJK-only build). Treat it as missing.
+bool isEmptyPlaceholder(const EpdGlyph* g, uint32_t cp) {
+  if (!g || g->advanceX != 0 || g->dataLength != 0) return false;
+  if (cp <= 0x20 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2060 && cp <= 0x2064) || cp == 0xFEFF) return false;
+  return true;
+}
+}  // namespace
+
 const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, const int resolvedFontId) const {
   int fallbackId = -1;
   if (resolvedFontId != requestedFontId) {
@@ -666,7 +677,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
     const EpdFontFamily* drawFont = &font;
-    if (!glyph) {
+    if (!glyph || isEmptyPlaceholder(glyph, cp)) {
       if (!glyphFallbackResolved) {
         glyphFallback = glyphFallbackFor(fontId, resolvedFontId);
         glyphFallbackResolved = true;
@@ -2032,8 +2043,10 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
       int32_t advFP = sdIt->second->getAdvance(cp, styleIdx);
       if (advFP == 0 && !utf8IsCombiningMark(cp)) {
         const EpdGlyph* glyph = font.getGlyph(cp, style);
-        if (!glyph) {
-          if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
+        if (!glyph || isEmptyPlaceholder(glyph, cp)) {
+          if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) {
+            if (const EpdGlyph* g = fb->getGlyph(cp, style)) glyph = g;
+          }
         }
         advFP = glyph ? glyph->advanceX : 0;
       }
@@ -2071,8 +2084,10 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
     }
 
     const EpdGlyph* glyph = font.getGlyph(cp, style);
-    if (!glyph) {
-      if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) glyph = fb->getGlyph(cp, style);
+    if (!glyph || isEmptyPlaceholder(glyph, cp)) {
+      if (const EpdFontFamily* fb = glyphFallbackFor(fontId, resolvedFontId)) {
+        if (const EpdGlyph* g = fb->getGlyph(cp, style)) glyph = g;
+      }
     }
     prevAdvanceFP = glyph ? glyph->advanceX : 0;
     if ((style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0) {
