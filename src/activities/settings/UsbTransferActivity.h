@@ -3,10 +3,10 @@
 #include "activities/Activity.h"
 
 // "USB Transfer": shows the SD card to a computer as a USB drive so books can
-// be copied straight onto it. Only in builds with FREEINK_CAP_USB_MSC (the
-// lilygo_t5s3_msc env). While active the reader does not touch the card at
-// all; when the computer ejects the drive (or Done is pressed) the reader
-// restarts, so every cache and listing sees the new files.
+// be copied straight onto it. Only in builds with FREEINK_CAP_USB_MSC. While
+// active the reader does not touch the card at all; when the transfer ends
+// (eject, Done, lost link, card error or timeout) the reader restarts, so
+// every cache and listing sees the new files.
 class UsbTransferActivity final : public Activity {
  public:
   explicit UsbTransferActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -24,6 +24,8 @@ class UsbTransferActivity final : public Activity {
   State state = State::Starting;
   bool hostSeen = false;
   unsigned long hostLostMs = 0;
+  unsigned long waitStartMs = 0;
+  static constexpr unsigned long kHostWaitMs = 5UL * 60UL * 1000UL;  // as upstream's USB Drive
   const char* restartReason = nullptr;
   // On-screen copy progress (Finder's own bar is unreliable for slow drives).
   uint32_t lastKb = 0;         // written KB at the last sample

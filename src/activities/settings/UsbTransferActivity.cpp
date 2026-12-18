@@ -2,10 +2,10 @@
 
 #include <Arduino.h>
 #include <GfxRenderer.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <HalPowerManager.h>
 #include <SDCardManager.h>
 
 #include "MappedInputManager.h"
@@ -18,9 +18,6 @@
 
 #if FREEINK_CAP_USB_MSC
 #include <UsbMassStorage.h>
-#endif
-#if EPUB_IMAGE_GRAY8
-#include <Epub/converters/Gray8ImageCache.h>
 #endif
 
 namespace {
@@ -52,12 +49,6 @@ void UsbTransferActivity::onEnter() {
   // card over. From here until restart all storage calls fail harmlessly.
   BatteryLog::flush();
   SdLog::flush();
-#if EPUB_IMAGE_GRAY8
-  {
-    RenderLock lock;  // the image cache is shared with the render task
-    Gray8ImageCache::flushPendingSaves();
-  }
-#endif
   // Keep macOS from indexing the card (Spotlight reads every book over the
   // slow USB link) or keeping a trash folder and an event log on it.
   auto touch = [](const char* path) {
@@ -79,6 +70,7 @@ void UsbTransferActivity::onEnter() {
   } else {
     LOG_INF("USB", "SD card shown over USB");
     state = State::Waiting;
+    waitStartMs = millis();
   }
 #else
   state = State::Failed;
@@ -94,7 +86,9 @@ void UsbTransferActivity::finishAndRestart() {
   }
   state = State::Restarting;
   requestUpdateAndWait();
-  msc.end();  // flushes buffered writes, waits for any transfer in flight
+  // Flushes buffered writes and waits for a transfer in flight. A failure
+  // cannot be fixed here: the restart below remounts the card either way.
+  if (!msc.end()) LOG_ERR("USB", "Not every write reached the SD card");
   // One summary line (no periodic logging: serial output shares the USB link).
   freeink::UsbMassStorage::logStats([](const char* l) { LOG_INF("USB", "%s", l); });
   // Do NOT return the card to the app here: SdFat's view of the volume predates
@@ -109,8 +103,7 @@ void UsbTransferActivity::finishAndRestart() {
 void UsbTransferActivity::loop() {
   if (state == State::Restarting) return;
   int tx = 0, ty = 0;
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-      (mappedInput.wasScreenTapped(tx, ty) && [&] {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || (mappedInput.wasScreenTapped(tx, ty) && [&] {
         const Rect b = doneButton(renderer);
         return tx >= b.x && tx < b.x + b.width && ty >= b.y && ty < b.y + b.height;
       }())) {
@@ -119,22 +112,31 @@ void UsbTransferActivity::loop() {
   }
 #if FREEINK_CAP_USB_MSC
   if (state == State::Waiting || state == State::Connected) {
-    const bool host = msc.hostConnected();
-    // A USB bus reset by the computer drops the link for a moment; only a
-    // link gone for 3 s counts as the cable being pulled.
+    // Without VBUS sensing a pulled cable looks like a suspended bus, so a
+    // suspend counts as a lost link. A USB bus reset by the computer drops
+    // the link for a moment; only a link gone for 3 s counts as the cable
+    // being pulled.
+    const bool host = msc.hostConnected() && !msc.hostSuspended();
     if (host) {
       hostLostMs = 0;
     } else if (hostSeen && hostLostMs == 0) {
       hostLostMs = millis() | 1;
       LOG_INF("USB", "USB link dropped");
     }
-    if (msc.ejected()) {
+    if (msc.state() == freeink::UsbMassStorageState::IoError) {
+      LOG_ERR("USB", "SD card I/O error during USB transfer");
+      restartReason = tr(STR_USB_CARD_ERROR);
+      finishAndRestart();
+    } else if (msc.ejected()) {
       LOG_INF("USB", "Computer ejected the drive");
       restartReason = tr(STR_USB_EJECTED);
       finishAndRestart();
     } else if (hostLostMs && millis() - hostLostMs > 3000) {
       LOG_INF("USB", "USB link gone for 3 s (cable pulled)");
       restartReason = tr(STR_USB_LINK_LOST);
+      finishAndRestart();
+    } else if (state == State::Waiting && millis() - waitStartMs > kHostWaitMs) {
+      LOG_INF("USB", "No computer connected within 5 min");
       finishAndRestart();
     } else if (host && state == State::Waiting) {
       hostSeen = true;

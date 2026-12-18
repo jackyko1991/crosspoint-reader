@@ -1,30 +1,5 @@
 #pragma once
 
-// Plain list rows (chapters, settings, files). Boards with a touch panel can
-// raise these for easier tapping.
-// Scroll bar beside long lists. Wider than about 6 px it is drawn as an
-// outlined track with a solid thumb, easier to notice on e-ink.
-#ifndef LYRA_SCROLLBAR_WIDTH
-#define LYRA_SCROLLBAR_WIDTH 4
-#endif
-#ifndef LYRA_TAB_BAR_HEIGHT
-#define LYRA_TAB_BAR_HEIGHT 40
-#endif
-#ifndef LYRA_TAB_FONT_ID
-#define LYRA_TAB_FONT_ID UI_10_FONT_ID
-#endif
-// Touch boards: spread the tabs evenly over the full width, so every tab is a
-// wide target instead of just its label.
-#ifndef LYRA_TAB_FILL_WIDTH
-#define LYRA_TAB_FILL_WIDTH 0
-#endif
-#ifndef LYRA_LIST_ROW_HEIGHT
-#define LYRA_LIST_ROW_HEIGHT 40
-#endif
-#ifndef LYRA_LIST_TITLE_FONT_ID
-#define LYRA_LIST_TITLE_FONT_ID UI_10_FONT_ID
-#endif
-
 #include "components/themes/BaseTheme.h"
 
 class GfxRenderer;
@@ -33,20 +8,35 @@ class GfxRenderer;
 namespace LyraMetrics {
 constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .batteryHeight = 12,
-                                 .topPadding = 5,
-                                 .batteryBarHeight = 40,
+                                 // Shared anchor for every header band, including the cover-grid
+                                 // home's status band; roomy enough that the strip clears the edge.
+                                 .topPadding = 10,
+                                 .batteryBarHeight = 20,
                                  .headerHeight = 84,
                                  .verticalSpacing = 16,
                                  .previewPadding = 12,
                                  .previewHeightPercent = 30,
                                  .contentSidePadding = 20,
-                                 .listRowHeight = LYRA_LIST_ROW_HEIGHT,
+                                 .listRowHeight = 40,
                                  .listWithSubtitleRowHeight = 60,
+                                 .listRowGap = 0,
+                                 .listRowRadius = 6,
+                                 .listInset = 20,
+                                 .listSidePadding = 8,
+                                 .listSelectionStyle = 1,  // light pill
+                                 .listScrollWidth = 4,
+                                 .listScrollSide = 0,
+                                 .listTitleBold = false,
+                                 .headerSidePadding = 18,
+                                 .headerUnderlineSize = 3,
+                                 .headerTitleAlign = 0,  // left
+                                 .headerBatterySide = 0,
+                                 .headerClockCentered = false,
                                  .menuRowHeight = 64,
                                  .menuSpacing = 8,
                                  .tabSpacing = 8,
-                                 .tabBarHeight = LYRA_TAB_BAR_HEIGHT,
-                                 .scrollBarWidth = LYRA_SCROLLBAR_WIDTH,
+                                 .tabBarHeight = 48,
+                                 .scrollBarWidth = 4,
                                  .scrollBarRightOffset = 5,
                                  .homeTopPadding = 56,
                                  .homeCoverHeight = 226,
@@ -60,7 +50,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .progressBarMarginTop = 1,
                                  .statusBarHorizontalMargin = 5,
                                  .statusBarVerticalMargin = 19,
-                                 .keyboardKeyHeight = 48,
+                                 .keyboardKeyHeight = 56,
                                  .keyboardKeySpacing = 0,
                                  .keyboardCenteredText = false,
                                  .keyboardVerticalOffset = -7,
@@ -81,40 +71,23 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .popupProgressOutlineInverted = false,
                                  .optionPopupItemSpacing = 8,
                                  .optionPopupInnerPadding = 20,
-                                 .optionPopupSelectionHPadding = 16,
                                  .optionPopupSelectionVPadding = 12,
-                                 .optionPopupTitleGap = 16,
-                                 .optionPopupUseSmallFont = true,
-                                 .optionPopupOptionFontBold = false,
-                                 .optionPopupSelectionRadius = 6,
-                                 .optionPopupSelectionLight = true,
-                                 .optionPopupDrawAllRows = false,
                                  .optionPopupDialogSideMargin = 20,
-                                 .optionPopupTitleSeparator = true,
                                  .textFieldHorizontalPadding = 6,
                                  .textFieldNormalThickness = 1,
                                  .textFieldCursorThickness = 3,
-                                 .textFieldLineEndOffset = 0};
-}
+                                 .textFieldLineEndOffset = 0,
+                                 .controlRadius = 6,
+                                 .sheetRadius = 6,
+                                 .capsuleRadius = 6};
+}  // namespace LyraMetrics
 
 class LyraTheme : public BaseTheme {
  public:
   // Component drawing methods
   void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const override;
-  void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle) const override;
   void drawSubHeader(const GfxRenderer& renderer, Rect rect, const char* label,
                      const char* rightLabel = nullptr) const override;
-  void drawTabBar(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs,
-                  bool selected) const override;
-  bool tabIndexFromPoint(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs, int x, int y,
-                         int& index) const override;
-  int getListRowStep(bool hasSubtitle) const override;
-  int getListPageItems(int contentHeight, bool hasSubtitle) const override;
-  void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
-                const std::function<std::string(int index)>& rowTitle,
-                const std::function<std::string(int index)>& rowSubtitle,
-                const std::function<UIIcon(int index)>& rowIcon, const std::function<std::string(int index)>& rowValue,
-                bool highlightValue, const std::function<bool(int index)>& rowDimmed = nullptr) const override;
   void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                        const char* btn4) const override;
   void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const override;
@@ -123,7 +96,7 @@ class LyraTheme : public BaseTheme {
                       const std::function<UIIcon(int index)>& rowIcon) const override;
   void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                            const int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
-                           std::function<bool()> storeCoverBuffer) const override;
+                           std::function<bool()> storeCoverBuffer, int progress) const override;
   void drawEmptyRecents(const GfxRenderer& renderer, const Rect rect) const;
   bool showsFileIcons() const override { return true; }
 };

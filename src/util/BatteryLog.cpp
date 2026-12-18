@@ -1,5 +1,6 @@
 #include "BatteryLog.h"
 
+#if FREEINK_DEVICE_LILYGO
 #include <Arduino.h>
 #include <BatteryMonitor.h>
 #include <HalStorage.h>
@@ -22,17 +23,18 @@ constexpr int kCapacity = 720;  // 12 h at one sample per minute (~10 KB)
 constexpr const char* kPath = kCsvPath;
 
 Sample* ring = nullptr;
-int head = 0;      // next write slot
-int count = 0;     // valid samples in the ring
-int unsaved = 0;   // newest samples not yet appended to the SD card
+int head = 0;     // next write slot
+int count = 0;    // valid samples in the ring
+int unsaved = 0;  // newest samples not yet appended to the SD card
 unsigned long lastSampleMs = 0;
 uint8_t periodFlags = 0xFF;  // AND of FLAG_* seen this period (sticky "all period")
 bool activityThisPeriod = false;
 uint32_t currentBoot = 0;
 
 void writeRow(Print& out, const Sample& s) {
-  out.printf("%lu,%lu,%u,%d,%d,%u,%u,%u\n", static_cast<unsigned long>(currentBoot), static_cast<unsigned long>(s.uptimeS),
-             s.millivolts, s.currentMa, s.avgCurrentMa, s.remainingMah, s.percent, s.flags);
+  out.printf("%lu,%lu,%u,%d,%d,%u,%u,%u\n", static_cast<unsigned long>(currentBoot),
+             static_cast<unsigned long>(s.uptimeS), s.millivolts, s.currentMa, s.avgCurrentMa, s.remainingMah,
+             s.percent, s.flags);
 }
 
 void takeSample(uint8_t flags) {
@@ -90,8 +92,8 @@ void markDeepSleep(const bool usb) {
   BatteryMonitor::GaugeSample g;
   sleepMark.magic = 0;
   if (!battery.readGaugeSample(g)) return;
-  sleepMark = SleepMark{kSleepMagic, wallSeconds(), g.remainingMah, g.millivolts, g.percentage,
-                        static_cast<uint8_t>(usb)};
+  sleepMark =
+      SleepMark{kSleepMagic, wallSeconds(), g.remainingMah, g.millivolts, g.percentage, static_cast<uint8_t>(usb)};
 }
 
 void reportDeepSleep(const bool usb) {
@@ -167,3 +169,18 @@ void dump(Print& out) {
 }
 
 }  // namespace BatteryLog
+
+#else  // Other boards: no history, no RAM ring.
+
+namespace BatteryLog {
+uint32_t bootId() { return 0; }
+void forEachUnsaved(void (*)(const Sample&, void*), void*) {}
+void tick(uint8_t) {}
+void noteActivity() {}
+void flush() {}
+void markDeepSleep(bool) {}
+void reportDeepSleep(bool) {}
+void dump(Print&) {}
+}  // namespace BatteryLog
+
+#endif  // FREEINK_DEVICE_LILYGO

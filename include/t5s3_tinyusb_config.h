@@ -1,9 +1,12 @@
-// TinyUSB settings for the lilygo_t5s3_msc env, forced in with -include.
+// TinyUSB settings for the T5S3 TinyUSB envs, forced in by scripts/t5s3_tinyusb.py.
+#pragma once
 // The custom_sdkconfig rebuild of the IDF libs leaves the arduino_tinyusb
 // component's options out of sdkconfig.h, but the prebuilt TinyUSB library
-// is still linked; these match the stock config it was built with.
-#pragma once
+// is still linked; these match the stock config it was built with (all
+// CONFIG_TINYUSB_* lines of the stock esp32s3 sdkconfig.h).
 #define CONFIG_TINYUSB_ENABLED 1
+#define CONFIG_TINYUSB_AUDIO_ENABLED 1
+#define CONFIG_TINYUSB_DESC_AUDIO_STRING "Espressif AUDIO Device"
 #define CONFIG_TINYUSB_CDC_ENABLED 1
 #define CONFIG_TINYUSB_DESC_CDC_STRING "Espressif CDC Device"
 #define CONFIG_TINYUSB_CDC_RX_BUFSIZE 64

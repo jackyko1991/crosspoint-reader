@@ -35,9 +35,12 @@ void ShutdownConfirmActivity::onEnter() {
 
 void ShutdownConfirmActivity::loop() {
   if (state_ != State::Confirming) {
-    // Refused screen just waits for any input to dismiss; ShuttingDown has
+    // Refused screen waits for Back, Confirm or a tap; ShuttingDown has
     // already committed by the time loop() can run again (see render()).
-    if (state_ == State::Refused && mappedInput.wasAnyReleased()) {
+    using Button = MappedInputManager::Button;
+    if (state_ == State::Refused &&
+        (mappedInput.wasReleased(Button::Back) || mappedInput.wasReleased(Button::Confirm) ||
+         mappedInput.wasScreenTouchReleased())) {
       finish();
     }
     return;
@@ -57,8 +60,7 @@ void ShutdownConfirmActivity::render(RenderLock&& lock) {
 
   const bool shuttingDown = state_ == State::ShuttingDown;
   renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() / 2 - 20,
-                            shuttingDown ? tr(STR_SHUTTING_DOWN) : tr(STR_SHUTDOWN_REFUSED), true,
-                            EpdFontFamily::BOLD);
+                            shuttingDown ? tr(STR_SHUTTING_DOWN) : tr(STR_SHUTDOWN_REFUSED), true, EpdFontFamily::BOLD);
   renderer.displayBuffer(HalDisplay::RefreshMode::FULL_REFRESH);
 
   if (shuttingDown) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <BitmapHelpers.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <stdint.h>
@@ -16,9 +17,9 @@
 // and the JPEG/PNG callbacks pre-clamp destination ranges to screen bounds.
 struct DirectPixelWriter {
   uint8_t* fb;
-  uint8_t* gray8;  // GRAY8 page buffer (physical, phyW stride) when mode == GRAY8
-  int phyW;
   GfxRenderer::RenderMode mode;
+  bool absolute = false;
+  bool ditherBw = false;       // images on a B/W-only page: dither in BW, skip the gray planes
   uint16_t displayWidthBytes;  // Runtime framebuffer stride (X4: 100, X3: 99)
   // Active write target: for tiled grayscale, fb is the band scratch, originY is
   // the band's top physical row, and clipRows is the band height. Off-band
@@ -36,17 +37,19 @@ struct DirectPixelWriter {
 
   // Row-precomputed: the Y-dependent portion of the physical coords
   int rowPhyXBase, rowPhyYBase;
+  int rowLogicalY;
 
   void init(GfxRenderer& renderer) {
     fb = renderer.getWriteTarget();
     originY = renderer.getWriteOriginY();
     clipRows = renderer.getWriteRows();
     mode = renderer.getRenderMode();
+    absolute = renderer.grayPlanesAreAbsolute();
+    ditherBw = renderer.imagesDitheredInBw();
     displayWidthBytes = renderer.getDisplayWidthBytes();
 
-    phyW = renderer.getDisplayWidth();
+    const int phyW = renderer.getDisplayWidth();
     const int phyH = renderer.getDisplayHeight();
-    gray8 = renderer.getGray8Target();
 
     switch (renderer.getOrientation()) {
       case GfxRenderer::Portrait:
@@ -100,6 +103,7 @@ struct DirectPixelWriter {
   // Call once per row before the column loop.
   // Pre-computes the Y-dependent portion so writePixel() only needs the X part.
   inline void beginRow(int logicalY) {
+    rowLogicalY = logicalY;
     rowPhyXBase = phyXBase + logicalY * phyXStepY;
     rowPhyYBase = phyYBase + logicalY * phyYStepY;
   }
@@ -144,40 +148,32 @@ struct DirectPixelWriter {
     if (colStart > colEnd) colStart = colEnd;
   }
 
-  // GRAY8 mode only: write a full 8-bit luminance value.
-  inline void writeGray8(int logicalX, uint8_t g) const {
-    const int gx = rowPhyXBase + logicalX * phyXStepX;
-    const int gy = rowPhyYBase + logicalX * phyYStepX;
-    if (gray8 && static_cast<unsigned>(gy) < static_cast<unsigned>(clipRows)) gray8[gy * phyW + gx] = g;
-  }
-
   // Write a single 2-bit dithered pixel value to the framebuffer.
   // Must be called after beginRow() for the current row.
   // No bounds checking — caller guarantees coordinates are valid.
-  inline void writePixel(int logicalX, uint8_t pixelValue) const {
+  inline void writePixel(int logicalX, uint8_t pixelValue, bool writeWhiteInBw = false) const {
     // Determine whether to draw based on render mode
     bool draw;
     bool state;
     switch (mode) {
       case GfxRenderer::BW:
-        draw = (pixelValue < 3);
-        state = true;
+        if (ditherBw) {
+          // 2x2 Bayer cell (0 2 / 3 1): dark gray inks 3 of 4 pixels, light gray 1 of 4.
+          static constexpr uint8_t BAYER[4] = {0, 2, 3, 1};
+          const uint8_t threshold = BAYER[((rowLogicalY & 1) << 1) | (logicalX & 1)];
+          state = pixelValue == 0 || (pixelValue == 1 && threshold < 3) || (pixelValue == 2 && threshold < 1);
+        } else {
+          state = pixelValue < 3;
+        }
+        draw = writeWhiteInBw || state;
         break;
       case GfxRenderer::GRAYSCALE_MSB:
-        draw = (pixelValue == 1 || pixelValue == 2);
-        state = false;
+      case GfxRenderer::GRAYSCALE_LSB: {
+        if (ditherBw) return;  // the text-AA pass must leave the dithered image as drawn
+        const auto pixel = grayPlanePixel(pixelValue, mode == GfxRenderer::GRAYSCALE_MSB, absolute);
+        draw = pixel.write;
+        state = pixel.black;
         break;
-      case GfxRenderer::GRAYSCALE_LSB:
-        draw = (pixelValue == 1);
-        state = false;
-        break;
-      case GfxRenderer::GRAY8: {
-        const int gx = rowPhyXBase + logicalX * phyXStepX;
-        const int gy = rowPhyYBase + logicalX * phyYStepX;
-        if (gray8 && static_cast<unsigned>(gy) < static_cast<unsigned>(clipRows)) {
-          gray8[gy * phyW + gx] = static_cast<uint8_t>(pixelValue * 85);
-        }
-        return;
       }
       default:
         return;

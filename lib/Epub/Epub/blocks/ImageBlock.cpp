@@ -2,17 +2,24 @@
 
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
+#include <ImageOpsConfig.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Serialization.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <new>
 
 #include "Epub/converters/DirectPixelWriter.h"
-#include "Epub/converters/Gray8ImageCache.h"
 #include "Epub/converters/ImageDecoderFactory.h"
+
+#if CROSSPOINT_ACCELERATED_IMAGES
+#include <ImagePackedBand.h>
+
+#include "Epub/converters/PortraitImageWriter.h"
+#endif
 
 // Cache file format:
 // - uint16_t width
@@ -29,8 +36,6 @@ void ImageBlock::setExtractor(void* ctx, ExtractFn fn) {
   extractCtx = ctx;
   extractFn = fn;
 }
-
-bool ImageBlock::imageExists() const { return Storage.exists(imagePath.c_str()); }
 
 namespace {
 
@@ -60,13 +65,10 @@ bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int
   return cacheFile.size() >= expectedSize;
 }
 
-// Pages are deserialized afresh on each visit. Keep a bounded, allocation-free
-// record so an image that failed renders its placeholder directly for the rest
-// of the reader session instead of paying another placeholder refresh and
-// decode. The reader clears this on entry so transient memory/storage failures
-// are retried.
-constexpr size_t MAX_SESSION_IMAGE_FAILURES = 16;
-uint64_t failedImageHashes[MAX_SESSION_IMAGE_FAILURES];
+// Suppress repeated failures across the BW/grayscale passes of one page render.
+// Clear before the next page render so transient memory/storage failures retry.
+constexpr size_t MAX_RENDER_IMAGE_FAILURES = 16;
+uint64_t failedImageHashes[MAX_RENDER_IMAGE_FAILURES];
 size_t failedImageCount = 0;
 
 uint64_t imagePathHash(const std::string& path) {
@@ -78,7 +80,7 @@ uint64_t imagePathHash(const std::string& path) {
   return hash;
 }
 
-bool imageFailedThisSession(const std::string& path) {
+bool imageFailedThisRender(const std::string& path) {
   const uint64_t hash = imagePathHash(path);
   for (size_t i = 0; i < failedImageCount; i++) {
     if (failedImageHashes[i] == hash) return true;
@@ -87,18 +89,8 @@ bool imageFailedThisSession(const std::string& path) {
 }
 
 void rememberImageFailure(const std::string& path) {
-  if (failedImageCount == MAX_SESSION_IMAGE_FAILURES || imageFailedThisSession(path)) return;
+  if (failedImageCount == MAX_RENDER_IMAGE_FAILURES || imageFailedThisRender(path)) return;
   failedImageHashes[failedImageCount++] = imagePathHash(path);
-}
-
-// Size of the extracted image file, or -1 when it does not exist.
-long imageFileSize(const std::string& path) {
-  if (!Storage.exists(path.c_str())) return -1;
-  HalFile file;
-  if (!Storage.openFileForRead("IMG", path, file)) return -1;
-  const long size = static_cast<long>(file.size());
-  file.close();
-  return size;
 }
 
 // --- Per-page-render RAM slot for the pixel cache ----------------------------
@@ -146,6 +138,57 @@ const uint8_t* pxcRowPtr(size_t rowStart, int bytesPerRow, uint8_t* tempRow) {
   return tempRow;
 }
 
+#if CROSSPOINT_ACCELERATED_IMAGES
+bool canReplayPackedRows(const GfxRenderer& renderer, const DirectPixelWriter& pixels, int x, int y, int width,
+                         int height) {
+  // Cached dimensions may differ by one pixel from the validated layout size.
+  return !pixels.ditherBw && pixels.phyXStepX == 0 && (pixels.phyYStepX == 1 || pixels.phyYStepX == -1) &&
+         (pixels.phyXStepY == 1 || pixels.phyXStepY == -1) && x >= 0 && y >= 0 && width > 0 && height > 0 &&
+         x + width <= renderer.getScreenWidth() && y + height <= renderer.getScreenHeight();
+}
+
+// The caller supplies stable rows in physical bit-lane order.
+void replayPackedRows(DirectPixelWriter& pixels, const imagePacked::BandRows& rows, int width, int x, int y) {
+  pixels.beginRow(y);
+  int start, end;
+  pixels.bandColRange(x, width, start, end);
+  if (start >= end) return;
+  const int byte = pixels.rowPhyXBase / 8;
+  const int localY = pixels.phyYBase + (x + start) * pixels.phyYStepX - pixels.originY;
+  imagePacked::drawBand(
+      rows, {width, start, end},
+      {pixels.fb + localY * pixels.displayWidthBytes + byte, pixels.displayWidthBytes * pixels.phyYStepX,
+       portraitImage::planeFor(pixels.mode), pixels.absolute},
+      imagePacked::WhitePixels::Draw);
+}
+
+int replayLane(const DirectPixelWriter& pixels, int y) { return (pixels.phyXBase + y * pixels.phyXStepY) & 7; }
+
+int replayStablePxcRows(DirectPixelWriter& pixels, int row, int bytesPerRow, int x, int y) {
+  int count = portraitImage::batchRows(pixels, y + row, pxcSlotHeight - row);
+  imagePacked::BandRows rows{};
+  for (int r = 0; r < count; ++r) {
+    const size_t start = static_cast<size_t>(row + r) * bytesPerRow;
+    const size_t offset = start & (PXC_CHUNK_SIZE - 1);
+    // Split rows need the legacy scratch; do not retain pointers to that scratch.
+    if (offset + bytesPerRow > PXC_CHUNK_SIZE) {
+      count = r;
+      break;
+    }
+    rows[replayLane(pixels, y + row + r)] = pxcChunks[start >> PXC_CHUNK_SHIFT].get() + offset;
+  }
+  if (count != 0) replayPackedRows(pixels, rows, pxcSlotWidth, x, y + row);
+  return count;
+}
+
+void replayStreamedRows(DirectPixelWriter& pixels, const uint8_t* input, int bytesPerRow, int count, int width, int x,
+                        int y) {
+  imagePacked::BandRows rows{};
+  for (int r = 0; r < count; ++r) rows[replayLane(pixels, y + r)] = input + static_cast<size_t>(r) * bytesPerRow;
+  replayPackedRows(pixels, rows, width, x, y);
+}
+#endif
+
 // cacheFile is positioned just past the header. True when the slot holds the
 // full pixel payload for this cache path afterward.
 bool loadPxcSlot(uint64_t cacheHash, HalFile& cacheFile, uint16_t cachedWidth, uint16_t cachedHeight, int bytesPerRow) {
@@ -184,7 +227,19 @@ void renderRowsFromPxcSlot(GfxRenderer& renderer, int x, int y) {
   DirectPixelWriter pw;
   pw.init(renderer);
 
+#if CROSSPOINT_ACCELERATED_IMAGES
+  const bool packed = canReplayPackedRows(renderer, pw, x, y, pxcSlotWidth, pxcSlotHeight);
+#endif
   for (int row = 0; row < pxcSlotHeight; row++) {
+#if CROSSPOINT_ACCELERATED_IMAGES
+    if (packed) {
+      const int count = replayStablePxcRows(pw, row, bytesPerRow, x, y);
+      if (count != 0) {
+        row += count - 1;
+        continue;
+      }
+    }
+#endif
     const uint8_t* rowBuffer = pxcRowPtr((size_t)row * bytesPerRow, bytesPerRow, tempRow);
     pw.beginRow(y + row);
     int colStart, colEnd;
@@ -218,10 +273,6 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
     LOG_ERR("IMG", "Invalid image cache: %s", cachePath.c_str());
     return false;
   }
-
-  // Use cached dimensions for rendering (they're the actual decoded size)
-  expectedWidth = cachedWidth;
-  expectedHeight = cachedHeight;
 
   LOG_DBG("IMG", "Loading from cache: %s (%dx%d)", cachePath.c_str(), cachedWidth, cachedHeight);
 
@@ -265,11 +316,21 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
   DirectPixelWriter pw;
   pw.init(renderer);
 
+#if CROSSPOINT_ACCELERATED_IMAGES
+  const bool packed = canReplayPackedRows(renderer, pw, x, y, cachedWidth, cachedHeight);
+#endif
   int rowsInBuffer = 0;
   int bufferRow = 0;
   for (int row = 0; row < cachedHeight; row++) {
     if (bufferRow >= rowsInBuffer) {
-      const int toRead = (cachedHeight - row < rowsPerRead) ? (cachedHeight - row) : rowsPerRead;
+      int toRead = (cachedHeight - row < rowsPerRead) ? (cachedHeight - row) : rowsPerRead;
+#if CROSSPOINT_ACCELERATED_IMAGES
+      if (packed && toRead >= 8 && toRead < cachedHeight - row) {
+        // End refills on a physical byte boundary to avoid transposing it twice.
+        const int first = portraitImage::batchRows(pw, y + row, 8);
+        toRead = first + ((toRead - first) & ~7);
+      }
+#endif
       const size_t bytes = (size_t)toRead * bytesPerRow;
       if (cacheFile.read(readBuffer, bytes) != static_cast<int>(bytes)) {
         LOG_ERR("IMG", "Cache read error at row %d", row);
@@ -280,6 +341,17 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
       bufferRow = 0;
     }
 
+#if CROSSPOINT_ACCELERATED_IMAGES
+    if (packed) {
+      // Consume only currently buffered rows; no borrowed pointer survives a refill.
+      const int count = portraitImage::batchRows(pw, y + row, rowsInBuffer - bufferRow);
+      replayStreamedRows(pw, readBuffer + static_cast<size_t>(bufferRow) * bytesPerRow, bytesPerRow, count, cachedWidth,
+                         x, y + row);
+      bufferRow += count;
+      row += count - 1;
+      continue;
+    }
+#endif
     const uint8_t* rowBuffer = readBuffer + (size_t)bufferRow * bytesPerRow;
     bufferRow++;
 
@@ -306,9 +378,6 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
 }  // namespace
 
 bool ImageBlock::hasValidCache() const {
-#if EPUB_IMAGE_GRAY8
-  if (Gray8ImageCache::hasCache(imagePath, width, height)) return true;
-#endif
   const auto cachePath = getCachePath(imagePath);
   HalFile cacheFile;
   if (!Storage.openFileForRead("IMG", cachePath, cacheFile)) {
@@ -319,9 +388,9 @@ bool ImageBlock::hasValidCache() const {
   return readValidCacheHeader(cacheFile, width, height, cachedWidth, cachedHeight);
 }
 
-bool ImageBlock::needsDecode() const { return !imageFailedThisSession(imagePath) && !hasValidCache(); }
+bool ImageBlock::needsDecode() const { return !imageFailedThisRender(imagePath) && !hasValidCache(); }
 
-void ImageBlock::clearSessionRenderFailures() { failedImageCount = 0; }
+void ImageBlock::clearRenderFailures() { failedImageCount = 0; }
 
 void ImageBlock::releaseRenderCache() { releasePxcSlot(); }
 
@@ -363,28 +432,10 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     return;
   }
 
-  if (imageFailedThisSession(imagePath)) {
+  if (imageFailedThisRender(imagePath)) {
     renderPlaceholder(renderer, x, y);
     return;
   }
-
-#if EPUB_IMAGE_GRAY8
-  // Full-quality 8-bit path for real-gray panels (falls through to the stock
-  // 2-bit path when it can't handle the image).
-  if (renderer.supportsGray8()) {
-    if (!srcPath.empty() && extractFn && !Gray8ImageCache::hasCache(imagePath, width, height) &&
-        !Storage.exists(imagePath.c_str())) {
-      LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
-      if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
-        LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
-      }
-    }
-    if (Gray8ImageCache::render(renderer, imagePath, x, y, width, height)) {
-      renderer.preserveImagePolarity(x, y, width, height);
-      return;
-    }
-  }
-#endif
 
   // Try to render from cache first
   std::string cachePath = getCachePath(imagePath);
@@ -394,12 +445,8 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   }
 
   // The build only header-probed the image for dimensions; pull the actual
-  // file out of the book now, on first visit to the page. A 0-byte file is a
-  // leftover from an interrupted/failed earlier extraction (crash or reset
-  // between create and write, or an older build's eager extraction): treat it
-  // as missing and extract again instead of failing on it forever.
-  if (!srcPath.empty() && extractFn && imageFileSize(imagePath) <= 0) {
-    Storage.remove(imagePath.c_str());
+  // file out of the book now, on first visit to the page.
+  if (!srcPath.empty() && extractFn && !Storage.exists(imagePath.c_str())) {
     LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
     if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
       LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
@@ -408,20 +455,18 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
 
   // No cache - need to decode the image
   // Check if image file exists
-  const long fileSize = imageFileSize(imagePath);
-  if (fileSize < 0) {
+  HalFile file;
+  if (!Storage.openFileForRead("IMG", imagePath, file)) {
     LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;
   }
+  size_t fileSize = file.size();
+  file.close();
 
   if (fileSize == 0) {
-    LOG_ERR("IMG", "Image file is empty: %s (src %s)", imagePath.c_str(), srcPath.c_str());
-    // Don't leave the empty file behind: it would short-circuit lazy
-    // extraction on every later visit. Removing it lets the next reader
-    // session (the failure is remembered for this one) retry from the EPUB.
-    Storage.remove(imagePath.c_str());
+    LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return;
@@ -479,19 +524,4 @@ std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
   serialization::readPod(file, w);
   serialization::readPod(file, h);
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
-}
-
-bool ImageBlock::predecode(const GfxRenderer& renderer) const {
-#if EPUB_IMAGE_GRAY8
-  if (!renderer.supportsGray8() || imageFailedThisSession(imagePath)) return false;
-  if (Gray8ImageCache::isInRam(imagePath, width, height)) return false;
-  if (!srcPath.empty() && extractFn && !Gray8ImageCache::hasCache(imagePath, width, height) &&
-      !Storage.exists(imagePath.c_str())) {
-    if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) return false;
-  }
-  return Gray8ImageCache::prepare(imagePath, width, height);
-#else
-  (void)renderer;
-  return false;
-#endif
 }

@@ -32,7 +32,7 @@ won't trigger deprecation warnings.
 #endif
 
 #if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT && defined(ARDUINO_USB_MODE) && !ARDUINO_USB_MODE
-// USB OTG (TinyUSB) build, e.g. the USB-drive env: Serial is TinyUSB's CDC.
+// USB OTG (TinyUSB) builds: Serial is TinyUSB's CDC.
 #include <USBCDC.h>
 static USBCDC& logSerial = Serial;
 #define LOG_SERIAL_HAS_TX_TIMEOUT 1

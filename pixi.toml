@@ -7,9 +7,19 @@ platforms = ["osx-arm64", "osx-64", "linux-64", "win-64"]
 [dependencies]
 python = "3.12.*"
 platformio = "==6.1.19"  # 6.2.0 breaks linking (SCons FortranCommon)
+cmake = ">=3.25"
+ninja = "*"
 
 [tasks]
+# Once per machine: install the platform, then pin PlatformIO Core inside its
+# own Python env to 6.1.19. The custom_sdkconfig build runs that copy, and
+# 6.2.x breaks linking (SCons FortranCommon) as noted above.
+setup = "pio pkg install -e lilygo_t5s3 && ~/.platformio/penv/bin/python -m pip install -q pioarduino==6.1.19"
 build = "pio run -e lilygo_t5s3"
 flash = "bash scripts/t5s3_flash.sh lilygo_t5s3"
 monitor = "pio device monitor -b 115200"
 clean = "pio run -e lilygo_t5s3 -t clean"
+build-release = "pio run -e lilygo_t5s3-gh_release"
+# Host unit tests (GoogleTest via test/CMakePresets.json).
+test = { cmd = "cmake --workflow --preset host", cwd = "test" }
+test-debug = { cmd = "cmake --workflow --preset host-debug", cwd = "test" }
