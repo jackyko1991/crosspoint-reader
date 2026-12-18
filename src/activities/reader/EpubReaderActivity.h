@@ -202,6 +202,10 @@ class EpubReaderActivity final : public Activity {
   void restoreSavedPosition();
 
  public:
+  // Test hook (serial CMD:PAGETEXT): log each rendered page's text lines.
+  static inline bool dumpPageText = false;
+  // Test hook (serial CMD:SPINE n): jump to the start of spine item n.
+  static inline int pendingSpineJump = -1;
   explicit EpubReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::unique_ptr<Epub> epub,
                               int initialRefreshCountdown)
       : Activity("EpubReader", renderer, mappedInput),

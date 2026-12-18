@@ -53,4 +53,10 @@ else
 fi
 
 echo "Flashing $ENV via $port"
-"$PIO" run -e "$ENV" -t upload --upload-port "$port"
+# The ROM flasher port sometimes is not ready on the first try: retry once.
+if ! "$PIO" run -e "$ENV" -t upload --upload-port "$port"; then
+  echo "Upload failed, retrying in 3 s..."
+  sleep 3
+  [ -e "$port" ] || port="$(list_ports | head -1)"
+  "$PIO" run -e "$ENV" -t upload --upload-port "$port"
+fi

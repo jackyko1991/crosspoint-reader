@@ -220,6 +220,7 @@ void EpubReaderActivity::onEnter() {
 
 void EpubReaderActivity::saveOpenState() {
   if (!openStateSavePending || !epub) return;
+  if (dumpPageText) return;  // test run: leave Recents and the last-opened book alone
   openStateSavePending = false;
   APP_STATE.saveToFile();
   RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
@@ -237,7 +238,7 @@ void EpubReaderActivity::onExit() {
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
   APP_STATE.readerActivityLoadCount = 0;
-  APP_STATE.saveToFile();
+  if (!dumpPageText) APP_STATE.saveToFile();
 
   // Leaving mid-footnote loses the in-RAM return stack on deep sleep; persist the
   // pre-footnote position so the book reopens at the link origin, not the footnote.
@@ -330,6 +331,18 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 }
 
 void EpubReaderActivity::loop() {
+  if (pendingSpineJump >= 0 && epub) {
+    {
+      RenderLock lock(*this);
+      currentSpineIndex = std::min(pendingSpineJump, std::max(0, static_cast<int>(epub->getSpineItemsCount()) - 1));
+      pendingAnchor.clear();
+      nextPageNumber = 0;
+      section.reset();
+    }
+    pendingSpineJump = -1;
+    requestUpdate();
+    return;
+  }
   // First page is on screen: now persist "last opened book" + recents.
   if (openStateSavePending && lastRenderCompleteMs != 0 && !RenderLock::peek()) saveOpenState();
   deferredGray.noteInput(mappedInput);
@@ -1583,6 +1596,7 @@ bool EpubReaderActivity::applyDeferredReposition() {
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+  if (dumpPageText) return true;  // test run: keep the reader's saved position
   std::optional<uint32_t> offset;
   if (section && spineIndex == currentSpineIndex && currentPage >= 0 && currentPage < section->pageCount) {
     // The on-screen page's offset was captured at load; reuse it to avoid a fresh section-file
@@ -1618,6 +1632,30 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   auto scope = fcm->createPrewarmScope();
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);  // scan pass
   scope.endScanAndPrewarm();
+  if (dumpPageText) {
+    // Test hook: the laid-out text, one line per log entry, and any visible
+    // word that measures zero width (drawn as nothing).
+    LOG_INF("PT", "BEGIN spine=%d page=%d", currentSpineIndex, section ? section->currentPage : -1);
+    for (const auto& el : page->elements) {
+      if (el->getTag() != TAG_PageLine) continue;
+      const auto& block = static_cast<PageLine*>(el.get())->getBlock();
+      if (!block) continue;
+      std::string line, zero;
+      for (uint16_t i = 0; i < block->wordCount(); ++i) {
+        const char* w = block->wordText(i);
+        line += w;
+        if (*w && *w != ' ' && renderer.getTextAdvanceX(fontId, w, block->wordStyle(i)) <= 0) {
+          zero += " [";
+          zero += w;
+          zero += "]";
+        }
+      }
+      LOG_INF("PT", "L %s", line.c_str());
+      delay(3);  // keep the serial log from merging lines
+      if (!zero.empty()) LOG_INF("PT", "ZERO%s", zero.c_str());
+    }
+    LOG_INF("PT", "END");
+  }
   const auto tPrewarm = millis();
 
   const bool trueGray = ReaderUtils::trueGrayEnabled(renderer);

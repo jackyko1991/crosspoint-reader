@@ -38,6 +38,7 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/UsbTransferActivity.h"
+#include "activities/reader/EpubReaderActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "activities/util/FrontlightPopupActivity.h"
 #include "activities/util/ShutdownConfirmActivity.h"
@@ -702,6 +703,29 @@ void loop() {
         // Test hook: delete one file (e.g. an image cache) to force a rebuild.
         const bool ok = Storage.remove(cmd.substring(3).c_str());
         LOG_INF("TEST", "rm %s: %s", cmd.substring(3).c_str(), ok ? "ok" : "failed");
+      } else if (cmd == "REBOOT") {
+        esp_restart();
+      } else if (cmd.startsWith("SPINE ")) {
+        EpubReaderActivity::pendingSpineJump = cmd.substring(6).toInt();
+      } else if (cmd == "PAGETEXT" || cmd == "PAGETEXT OFF") {
+        EpubReaderActivity::dumpPageText = (cmd == "PAGETEXT");
+      } else if (cmd.startsWith("LS ")) {
+        // Test hook: list a directory on the card.
+        HalFile dir = Storage.open(cmd.substring(3).c_str(), O_RDONLY);
+        if (dir && dir.isDirectory()) {
+          for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            char name[256];
+            f.getName(name, sizeof(name));
+            LOG_INF("LS", "%s%s", name, f.isDirectory() ? "/" : "");
+          }
+        } else {
+          LOG_INF("LS", "not a directory");
+        }
+      } else if (cmd.startsWith("GLYPH ")) {
+        // Diagnostics: how the reader font draws each character of a string.
+        const String t = cmd.substring(6);
+        renderer.debugGlyphs(SETTINGS.getReaderFontId(), t.c_str(), EpdFontFamily::REGULAR);
+        renderer.debugGlyphs(SETTINGS.getReaderFontId(), t.c_str(), EpdFontFamily::BOLD);
       } else if (cmd == "HOME") {
         activityManager.goHome();
       } else if (cmd == "USB" || cmd == "USB NOPROG") {
