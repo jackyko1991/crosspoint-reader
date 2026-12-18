@@ -45,6 +45,13 @@ class HalStorage {
   bool openFileForWrite(const char* moduleName, const String& path, HalFile& file);
   bool removeDir(const char* path);
 
+  // USB drive mode: hand the card to a USB host. While lent, every storage
+  // call fails without touching the card (ready() is false), because app
+  // writes under a host's feet corrupt the FAT. There is no way back: the
+  // volume is unmounted, and the app restarts to mount the card fresh.
+  bool lendToUsb();
+  bool isLent() const { return lent; }
+
   static HalStorage& getInstance() { return instance; }
 
   class StorageLock;  // private class, used internally
@@ -53,6 +60,7 @@ class HalStorage {
   static HalStorage instance;
 
   bool initialized = false;
+  volatile bool lent = false;
   SemaphoreHandle_t storageMutex = nullptr;
 };
 
@@ -77,6 +85,8 @@ class HalFile : public Print {
   size_t size();
   size_t fileSize();
   uint64_t fileSize64();
+  // Reserve contiguous clusters for a file about to be written (one FAT update).
+  bool preAllocate(uint64_t length);
   bool seek(size_t pos);
   bool seek64(uint64_t pos);
   bool seekCur(int64_t offset);

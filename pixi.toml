@@ -10,6 +10,6 @@ platformio = "==6.1.19"  # 6.2.0 breaks linking (SCons FortranCommon)
 
 [tasks]
 build = "pio run -e lilygo_t5s3"
-flash = "pio run -e lilygo_t5s3 -t upload"
+flash = "bash scripts/t5s3_flash.sh lilygo_t5s3"
 monitor = "pio device monitor -b 115200"
 clean = "pio run -e lilygo_t5s3 -t clean"

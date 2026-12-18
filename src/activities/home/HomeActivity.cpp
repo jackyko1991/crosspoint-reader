@@ -22,7 +22,7 @@
 #include "fontIds.h"
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Recents, File transfer, Settings
+  int count = 4 + (kHasUsbTransfer ? 1 : 0);  // File Browser, Recents, File transfer, [USB], Settings
   if (!recentBooks.empty()) {
     count += recentBooks.size();
   }
@@ -270,6 +270,9 @@ void HomeActivity::loop() {
       case HomeMenuItem::FILE_TRANSFER:
         onFileTransferOpen();
         break;
+      case HomeMenuItem::USB_TRANSFER:
+        activityManager.goToUsbTransfer();
+        break;
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
@@ -445,6 +448,10 @@ void HomeActivity::drawContent(bool& coverRenderedRef, bool& coverBufferStoredRe
   std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_MENU_RECENT_BOOKS), tr(STR_FILE_TRANSFER),
                                         tr(STR_SETTINGS_TITLE)};
   std::vector<UIIcon> menuIcons = {Folder, Recent, Transfer, Settings};
+  if (kHasUsbTransfer) {
+    menuItems.insert(menuItems.begin() + 3, tr(STR_USB_TRANSFER));
+    menuIcons.insert(menuIcons.begin() + 3, Usb);
+  }
 
   if (hasOpdsServers) {
     menuItems.insert(menuItems.begin() + 2, tr(STR_OPDS_BROWSER));

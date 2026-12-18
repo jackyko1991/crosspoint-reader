@@ -1,4 +1,6 @@
 #pragma once
+#include <BoardConfig.h>
+
 #include <atomic>
 #include <functional>
 #include <vector>
@@ -53,6 +55,8 @@ class HomeActivity final : public Activity {
   const HomeMenuItem initialMenuItem;
 
   // Convert HomeMenuItem to menu index (used in onEnter)
+  // "USB Transfer" (SD card as a USB drive) on builds that support it.
+  static constexpr bool kHasUsbTransfer = FREEINK_CAP_USB_MSC;
   static int menuItemToIndex(HomeMenuItem item, bool hasOpdsUrl) {
     int i = 0;
     if (item == HomeMenuItem::FILE_BROWSER) return i;
@@ -63,6 +67,8 @@ class HomeActivity final : public Activity {
     if (hasOpdsUrl) ++i;
     if (item == HomeMenuItem::FILE_TRANSFER) return i;
     ++i;
+    if (kHasUsbTransfer && item == HomeMenuItem::USB_TRANSFER) return i;
+    if (kHasUsbTransfer) ++i;
     if (item == HomeMenuItem::SETTINGS_MENU) return i;
     return 0;
   }
@@ -74,6 +80,7 @@ class HomeActivity final : public Activity {
     if (idx == i++) return HomeMenuItem::RECENTS;
     if (hasOpdsUrl && idx == i++) return HomeMenuItem::OPDS_BROWSER;
     if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
+    if (kHasUsbTransfer && idx == i++) return HomeMenuItem::USB_TRANSFER;
     if (idx == i) return HomeMenuItem::SETTINGS_MENU;
     return HomeMenuItem::NONE;
   }

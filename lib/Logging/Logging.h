@@ -31,7 +31,12 @@ won't trigger deprecation warnings.
 #define LOG_LEVEL 0
 #endif
 
-#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT && defined(ARDUINO_USB_MODE) && !ARDUINO_USB_MODE
+// USB OTG (TinyUSB) build, e.g. the USB-drive env: Serial is TinyUSB's CDC.
+#include <USBCDC.h>
+static USBCDC& logSerial = Serial;
+#define LOG_SERIAL_HAS_TX_TIMEOUT 1
+#elif defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
 static HWCDC& logSerial = Serial;
 #define LOG_SERIAL_HAS_TX_TIMEOUT 1
 #else
@@ -40,6 +45,11 @@ static HardwareSerial& logSerial = Serial;
 #endif
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
+
+// Optional extra sink called with every formatted log line (e.g. the SD card
+// log). It may run on any task, so it must be cheap and must not block.
+using LogSinkFn = void (*)(const char* level, const char* line);
+void setLogSink(LogSinkFn sink);
 
 #ifdef ENABLE_SERIAL_LOG
 #if LOG_LEVEL >= 0

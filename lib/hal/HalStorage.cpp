@@ -25,7 +25,7 @@ HalStorage::HalStorage() {
 
 bool HalStorage::begin() { return SDCard.begin(); }
 
-bool HalStorage::ready() const { return SDCard.ready(); }
+bool HalStorage::ready() const { return !lent && SDCard.ready(); }
 
 // For the rest of the methods, we acquire the mutex to ensure thread safety
 
@@ -37,7 +37,22 @@ class HalStorage::StorageLock {
 
 #define HAL_STORAGE_WRAPPED_CALL(method, ...) \
   HalStorage::StorageLock lock;               \
+  if (lent) return {};                        \
   return SDCard.method(__VA_ARGS__);
+
+bool HalStorage::lendToUsb() {
+#if USE_BLOCK_DEVICE_INTERFACE && !FREEINK_SD_SDMMC
+  StorageLock lock;  // waits for any storage call in flight to finish
+  if (lent || !SDCard.ready()) return false;
+  // Finish any open multi-sector transfer so the SPI bus is released by this
+  // task before the USB task starts issuing sector reads/writes.
+  if (!SDCard.unmountForUsb()) return false;
+  lent = true;
+  return true;
+#else
+  return false;
+#endif
+}
 
 std::vector<String> HalStorage::listFiles(const char* path, int maxFiles) {
   HAL_STORAGE_WRAPPED_CALL(listFiles, path, maxFiles);
@@ -70,6 +85,13 @@ class HalFile::Impl {
   // issue #518 and the HAL note in CLAUDE.md.
   ~Impl() {
     HalStorage::StorageLock lock;
+    if (HalStorage::getInstance().isLent()) {
+      // A USB host owns the card: closing would write this file's stale
+      // directory entry and FAT sectors under it. Detach the handle instead
+      // (the reader restarts when USB mode ends, so nothing leaks for long).
+      new (std::nothrow) FsFile(std::move(file));
+      return;
+    }
     file.close();
   }
   FsFile file;
@@ -83,6 +105,7 @@ HalFile& HalFile::operator=(HalFile&&) = default;
 
 HalFile HalStorage::open(const char* path, const oflag_t oflag) {
   StorageLock lock;  // ensure thread safety for the duration of this function
+  if (lent) return HalFile();
   return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
 }
 
@@ -99,6 +122,10 @@ bool HalStorage::rmdir(const char* path) { HAL_STORAGE_WRAPPED_CALL(rmdir, path)
 
 bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;  // ensure thread safety for the duration of this function
+  if (lent) {
+    file = HalFile();
+    return false;
+  }
   FsFile fsFile;
   bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
   file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
@@ -115,6 +142,10 @@ bool HalStorage::openFileForRead(const char* moduleName, const String& path, Hal
 
 bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;  // ensure thread safety for the duration of this function
+  if (lent) {
+    file = HalFile();
+    return false;
+  }
   FsFile fsFile;
   bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
   file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
@@ -138,6 +169,7 @@ bool HalStorage::removeDir(const char* path) { HAL_STORAGE_WRAPPED_CALL(removeDi
 #define HAL_FILE_WRAPPED_CALL(method, ...) \
   HalStorage::StorageLock lock;            \
   assert(impl != nullptr);                 \
+  if (HalStorage::getInstance().isLent()) return decltype(impl->file.method(__VA_ARGS__))(); \
   return impl->file.method(__VA_ARGS__);
 
 #define HAL_FILE_FORWARD_CALL(method, ...) \
@@ -149,6 +181,7 @@ size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName,
 size_t HalFile::size() { HAL_FILE_FORWARD_CALL(size, ); }              // already thread-safe, no need to wrap
 size_t HalFile::fileSize() { HAL_FILE_FORWARD_CALL(fileSize, ); }      // already thread-safe, no need to wrap
 uint64_t HalFile::fileSize64() { HAL_FILE_FORWARD_CALL(fileSize, ); }  // already thread-safe, no need to wrap
+bool HalFile::preAllocate(uint64_t length) { HAL_FILE_WRAPPED_CALL(preAllocate, length); }
 bool HalFile::seek(size_t pos) { HAL_FILE_WRAPPED_CALL(seekSet, pos); }
 bool HalFile::seek64(uint64_t pos) { HAL_FILE_WRAPPED_CALL(seekSet, pos); }
 bool HalFile::seekCur(int64_t offset) { HAL_FILE_WRAPPED_CALL(seekCur, offset); }
@@ -166,6 +199,7 @@ bool HalFile::close() { HAL_FILE_WRAPPED_CALL(close, ); }
 HalFile HalFile::openNextFile() {
   HalStorage::StorageLock lock;
   assert(impl != nullptr);
+  if (HalStorage::getInstance().isLent()) return HalFile();
   return HalFile(std::make_unique<Impl>(impl->file.openNextFile()));
 }
 bool HalFile::isOpen() const { return impl != nullptr && impl->file.isOpen(); }  // already thread-safe, no need to wrap
