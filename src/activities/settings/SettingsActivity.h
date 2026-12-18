@@ -25,6 +25,8 @@ enum class SettingAction {
   Language,
   DownloadFonts,
   TextSettings,
+  BatteryHistory,
+  UsbTransfer,
 };
 
 struct SettingInfo {

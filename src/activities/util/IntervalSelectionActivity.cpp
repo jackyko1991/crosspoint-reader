@@ -11,6 +11,37 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 
+namespace {
+// On-screen controls for touch boards, which have no front-button hint bar:
+// -/+ beside the slider and Cancel/Confirm below the step hints.
+struct TouchControls {
+  Rect minus, plus, cancel, confirm;
+};
+
+TouchControls touchControls(const int screenWidth, const int barX, const int barY, const int barWidth,
+                            const int barHeight) {
+  constexpr int sideBtn = 48;
+  constexpr int btnW = 140;
+  constexpr int btnH = 48;
+  constexpr int gap = 20;
+  const int btnsX = (screenWidth - (btnW * 2 + gap)) / 2;
+  const int btnY = barY + 90;
+  return TouchControls{Rect{barX - sideBtn - 12, barY - (sideBtn - barHeight) / 2, sideBtn, sideBtn},
+                       Rect{barX + barWidth + 12, barY - (sideBtn - barHeight) / 2, sideBtn, sideBtn},
+                       Rect{btnsX, btnY, btnW, btnH}, Rect{btnsX + btnW + gap, btnY, btnW, btnH}};
+}
+
+bool inRect(const Rect& r, const int x, const int y) {
+  return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+}
+
+void drawBoxButton(GfxRenderer& renderer, const Rect& r, const char* label) {
+  renderer.drawRect(r.x, r.y, r.width, r.height);
+  UITheme::drawCenteredText(renderer, r, UI_12_FONT_ID, r.y + (r.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
+                            label);
+}
+}  // namespace
+
 int IntervalSelectionActivity::clampedValue(const int candidate) const {
   return std::clamp(candidate, minValue, maxValue);
 }
@@ -100,6 +131,29 @@ void IntervalSelectionActivity::loop() {
       requestUpdate();
       return;
     }
+    if (mappedInput.hasTouch()) {
+      const auto ctl = touchControls(screenWidth, barX, barY, barWidth, barHeight);
+      if (inRect(ctl.minus, tx, ty)) {
+        adjustValue(-smallStep);
+        return;
+      }
+      if (inRect(ctl.plus, tx, ty)) {
+        adjustValue(smallStep);
+        return;
+      }
+      if (inRect(ctl.cancel, tx, ty)) {
+        ActivityResult result;
+        result.isCancelled = true;
+        setResult(std::move(result));
+        finish();
+        return;
+      }
+      if (inRect(ctl.confirm, tx, ty)) {
+        setResult(IntervalResult{static_cast<uint32_t>(value)});
+        finish();
+        return;
+      }
+    }
     if (ty >= renderer.getScreenHeight() - 80) {
       if (tx < renderer.getScreenWidth() / 3) {
         ActivityResult result;
@@ -112,6 +166,17 @@ void IntervalSelectionActivity::loop() {
       }
       return;
     }
+  }
+
+  // Touch boards (T5S3) have only the up/down nav buttons: BOOT (nav up)
+  // increases, IO48 (nav down) decreases. A press is the small step; holding
+  // repeats with the large step.
+  if (mappedInput.hasTouch()) {
+    buttonNavigator.onPress({MappedInputManager::Button::NavPrevious}, [this] { adjustValue(smallStep); });
+    buttonNavigator.onPress({MappedInputManager::Button::NavNext}, [this] { adjustValue(-smallStep); });
+    buttonNavigator.onContinuous({MappedInputManager::Button::NavPrevious}, [this] { adjustValue(largeStep); });
+    buttonNavigator.onContinuous({MappedInputManager::Button::NavNext}, [this] { adjustValue(-largeStep); });
+    return;
   }
 
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustValue(-smallStep); });
@@ -162,8 +227,17 @@ void IntervalSelectionActivity::render(RenderLock&&) {
   // Two-line step hint: front buttons do the small step, side buttons the large step. Built from
   // separate label + value strings (rather than splitting one localized sentence) so the layout
   // doesn't depend on translators preserving a hidden separator.
-  drawStepHintLine(barY + 30, StrId::STR_STEP_HINT_FRONT, smallStep);
-  drawStepHintLine(barY + 52, StrId::STR_STEP_HINT_SIDE, largeStep);
+  const bool navButtonsOnly = mappedInput.hasTouch();
+  drawStepHintLine(barY + 30, navButtonsOnly ? StrId::STR_STEP_HINT_NAV : StrId::STR_STEP_HINT_FRONT, smallStep);
+  drawStepHintLine(barY + 52, navButtonsOnly ? StrId::STR_STEP_HINT_HOLD : StrId::STR_STEP_HINT_SIDE, largeStep);
+
+  if (mappedInput.hasTouch()) {
+    const auto ctl = touchControls(screenWidth, barX, barY, barWidth, barHeight);
+    drawBoxButton(renderer, ctl.minus, "-");
+    drawBoxButton(renderer, ctl.plus, "+");
+    drawBoxButton(renderer, ctl.cancel, tr(STR_CANCEL));
+    drawBoxButton(renderer, ctl.confirm, tr(STR_CONFIRM));
+  }
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), "-", "+");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

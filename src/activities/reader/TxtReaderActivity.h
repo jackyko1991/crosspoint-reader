@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "CrossPointSettings.h"
+#include "ReaderUtils.h"
 #include "activities/Activity.h"
 
 class TxtReaderActivity final : public Activity {
@@ -29,6 +30,10 @@ class TxtReaderActivity final : public Activity {
   int cachedOrientedMarginRight = 0;
   int cachedOrientedMarginBottom = 0;
   int cachedOrientedMarginLeft = 0;
+
+  // True gray (T5S3): "Quick B/W Preview" defers the gray redraw until idle.
+  ReaderUtils::DeferredGrayPass deferredGray;
+  unsigned long lastRenderCompleteMs = 0;
 
   void renderPage();
   void renderStatusBar() const;

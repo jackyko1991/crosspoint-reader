@@ -2,8 +2,14 @@
 #include <BoardConfig.h>
 #if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
 #include <BoardT5S3.h>
+#include <Wire.h>
+#include <esp_intr_alloc.h>
+#include <hal/gpio_ll.h>
+#include <soc/gpio_struct.h>
+#include <soc/interrupts.h>
 #endif
 #include <Epub.h>
+#include <Epub/converters/Gray8ImageCache.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
 #include <GfxRenderer.h>
@@ -31,6 +37,7 @@
 #include "SdCardFontSystem.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "activities/settings/UsbTransferActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "activities/util/FrontlightPopupActivity.h"
 #include "activities/util/ShutdownConfirmActivity.h"
@@ -38,6 +45,7 @@
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
 #include "util/BatteryLog.h"
+#include "util/SdLog.h"
 #include "util/ButtonNavigator.h"
 #include "util/DisplayCalibration.h"
 #include <BatteryMonitor.h>
@@ -204,12 +212,138 @@ static bool loadSleepFrameBuffer() {
 #ifndef IDLE_LIGHT_SLEEP
 #define IDLE_LIGHT_SLEEP 0
 #endif
-#ifndef IDLE_LIGHT_SLEEP_AB_MIN
-#define IDLE_LIGHT_SLEEP_AB_MIN 0
+#ifndef IDLE_TICK_MS
+#define IDLE_TICK_MS 500  // idle loop tick on battery (light sleep between ticks)
+#endif
+#ifndef TOUCH_SLEEP_IDLE_MS
+#define TOUCH_SLEEP_IDLE_MS 120000UL  // idle time before the touch controller sleeps
+#endif
+#ifndef IDLE_POWER_TEST_ON_USB
+#define IDLE_POWER_TEST_ON_USB 0  // dev only: slow tick + touch sleep while on USB
+#endif
+static bool idleLongTick = false;
+// Serial test hooks (CMD:KEY): a button mask held until injectedKeyUntil.
+static volatile uint8_t injectedKeyMask = 0;
+static volatile unsigned long injectedKeyUntil = 0;
+// After a wake pin fires, poll fast for a moment: input debouncing needs to see
+// a press on consecutive polls, which a 500 ms tick would miss entirely.
+static unsigned long fastPollUntil = 0;
+
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+// Early wake for the slow idle tick: BOOT (GPIO0), the PCA9535 button expander
+// INT (GPIO38) and the touch INT (GPIO3) wake the chip from light sleep and the
+// loop task from its wait, so input stays instant even with a 500 ms tick.
+// Pins are level-low wake sources; the ISR masks its pin until the next arm().
+namespace IdleWake {
+// Own binary semaphore: the loop task's notification value is already used by
+// ActivityManager to wait for render completion, so it must not be touched here.
+SemaphoreHandle_t wakeSem = nullptr;
+bool installed = false;
+bool armed = false;
+constexpr gpio_num_t kPins[] = {GPIO_NUM_0, static_cast<gpio_num_t>(T5S3_PCA9535_INT),
+                                static_cast<gpio_num_t>(T5S3_TOUCH_INT)};
+
+intr_handle_t intrHandle = nullptr;
+
+// Own handler on the shared GPIO interrupt, allocated directly from the loop
+// task: gpio_install_isr_service() registers through the IPC task, whose 1 KB
+// stack overflows here (stack canary panic). Level-low sources are masked as
+// they fire and re-armed by arm() on the next idle tick.
+void IRAM_ATTR isr(void*) {
+  const uint32_t core = xPortGetCoreID();
+  uint32_t lo = 0;
+  uint32_t hi = 0;
+  gpio_ll_get_intr_status(&GPIO, core, &lo);
+  gpio_ll_get_intr_status_high(&GPIO, core, &hi);
+  for (const auto p : kPins) {
+    const bool fired = p < 32 ? (lo & (1UL << p)) : (hi & (1UL << (p - 32)));
+    if (fired) gpio_ll_intr_disable(&GPIO, p);
+  }
+  gpio_ll_clear_intr_status(&GPIO, lo);
+  gpio_ll_clear_intr_status_high(&GPIO, hi);
+  BaseType_t woken = pdFALSE;
+  if (wakeSem) xSemaphoreGiveFromISR(wakeSem, &woken);
+  if (woken) portYIELD_FROM_ISR();
+}
+
+void arm(const bool touchPinOk) {
+  if (!installed) {
+    wakeSem = xSemaphoreCreateBinary();
+    if (esp_intr_alloc(ETS_GPIO_INTR_SOURCE, ESP_INTR_FLAG_LEVEL1, isr, nullptr, &intrHandle) != ESP_OK) {
+      LOG_ERR("PWR", "Idle wake: GPIO interrupt alloc failed");
+    }
+    esp_sleep_enable_gpio_wakeup();
+    installed = true;
+  }
+  for (const auto p : kPins) {
+    // A pin already low (button held, INT pending) would wake immediately and
+    // forever; leave it unarmed this tick — the 500 ms tick still polls it.
+    const bool use = (p != static_cast<gpio_num_t>(T5S3_TOUCH_INT) || touchPinOk) && gpio_get_level(p) == 1;
+    if (use) {
+      gpio_wakeup_enable(p, GPIO_INTR_LOW_LEVEL);
+      gpio_intr_enable(p);
+    } else {
+      gpio_intr_disable(p);
+      gpio_wakeup_disable(p);
+    }
+  }
+  armed = true;
+}
+
+void disarm() {
+  if (!armed) return;
+  for (const auto p : kPins) {
+    gpio_intr_disable(p);
+    gpio_wakeup_disable(p);
+  }
+  armed = false;
+}
+
+// Returns true when a wake pin (button / touch) ended the wait early.
+bool wait(const unsigned long ms) {
+  if (wakeSem) return xSemaphoreTake(wakeSem, pdMS_TO_TICKS(ms)) == pdTRUE;
+  delay(ms);
+  return false;
+}
+}  // namespace IdleWake
 #endif
 
+// Redraw just the status-bar touch icon (crossed out) when touch falls asleep on
+// a book page: a small fast-waveform region push, no page re-render.
+void refreshTouchIcon() {
+  const Rect r = BaseTheme::touchIconRect;
+  if (r.width == 0 || !activityManager.isCurrentReaderActivity() || RenderLock::peek()) return;
+  RenderLock lock;
+  auto draw = [&] {
+    renderer.fillRect(r.x, r.y, r.width, r.height, false);
+    BaseTheme::drawTouchIcon(renderer, r.x + 1, r.y + 1, gpio.isTouchAsleep());
+  };
+  uint8_t dark = 0, light = 0;
+  SETTINGS.textGrayLevels(dark, light);
+  if (SETTINGS.trueGrayRendering && renderer.beginGray8(dark, light)) {
+    draw();
+    if (renderer.displayGray8BufferRegion(r.x, r.y, r.width, r.height, true)) return;
+  }
+  draw();
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
 void enterDeepSleep(bool fromTimeout = false) {
+  // USB drive mode: a computer owns the SD card. Sleeping would cut the card's
+  // power under it mid-transfer; the user must finish (eject / Done) first.
+  if (Storage.isLent()) {
+    LOG_INF("PWR", "Sleep ignored: SD card is in USB drive mode");
+    return;
+  }
   BatteryLog::flush();
+  SdLog::flush();
+#if EPUB_IMAGE_GRAY8
+  {
+    RenderLock lock;  // the render task may be using the image cache
+    Gray8ImageCache::flushPendingSaves();
+  }
+#endif
+  BatteryLog::markDeepSleep(gpio.isUsbConnected());
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -309,6 +443,13 @@ void setup() {
   // for BTN_DOWN — without this call the button is never configured as an
   // input and its presses are never observed.
   BoardT5S3::begin();
+  // Wrap the board's button hook so serial test commands (CMD:KEY) can inject
+  // presses; the real PCA9535 button still maps to BTN_DOWN.
+  InputManager::setButtonHook(+[]() -> uint8_t {
+    uint8_t state = BoardT5S3::readButton() ? static_cast<uint8_t>(1U << InputManager::BTN_DOWN) : 0;
+    if (static_cast<long>(injectedKeyUntil - millis()) > 0) state |= injectedKeyMask;
+    return state;
+  });
 #endif
 
   HalSystem::begin();
@@ -356,6 +497,7 @@ void setup() {
   HalSystem::checkPanic();
 
   SETTINGS.loadFromFile();
+  SdLog::tick(SETTINGS.sdCardLog);
   APP_STATE.loadFromFile();
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
@@ -552,9 +694,60 @@ void loop() {
             }
         logSerial.printf("[INK] screen %dx%d ink x=%d..%d (left gap %d, right gap %d) y=%d..%d\n", W, H, x0, x1, x0,
                          W - 1 - x1, y0, y1);
+      } else if (cmd.startsWith("OPEN ")) {
+        // Test hook: open a book by path, e.g. CMD:OPEN /book/x.epub
+        LOG_INF("TEST", "Open %s", cmd.substring(5).c_str());
+        activityManager.goToReader(cmd.substring(5).c_str());
+      } else if (cmd.startsWith("RM ")) {
+        // Test hook: delete one file (e.g. an image cache) to force a rebuild.
+        const bool ok = Storage.remove(cmd.substring(3).c_str());
+        LOG_INF("TEST", "rm %s: %s", cmd.substring(3).c_str(), ok ? "ok" : "failed");
+      } else if (cmd == "HOME") {
+        activityManager.goHome();
+      } else if (cmd == "USB" || cmd == "USB NOPROG") {
+        // Test hook: start USB Transfer; NOPROG = no on-screen progress updates.
+        UsbTransferActivity::showProgress = (cmd == "USB");
+        activityManager.goToUsbTransfer();
+      } else if (cmd.startsWith("KEY ")) {
+        // Test hook: short press of BACK/CONFIRM/LEFT/RIGHT/UP/DOWN/POWER.
+        static const char* kNames[] = {"BACK", "CONFIRM", "LEFT", "RIGHT", "UP", "DOWN", "POWER"};
+        const String name = cmd.substring(4);
+        for (uint8_t i = 0; i < 7; ++i) {
+          if (name == kNames[i]) {
+            injectedKeyMask = static_cast<uint8_t>(1U << i);
+            injectedKeyUntil = millis() + 120;
+            fastPollUntil = millis() + 1500;
+            LOG_INF("TEST", "Key %s", kNames[i]);
+          }
+        }
+      } else if (cmd == "CRASHREPORT") {
+        HalFile f = Storage.open("/crash_report.txt", O_RDONLY);
+        if (f) {
+          char buf[256];
+          int n;
+          while ((n = f.read(buf, sizeof(buf))) > 0) logSerial.write(reinterpret_cast<const uint8_t*>(buf), n);
+          f.close();
+          logSerial.println();
+        } else {
+          logSerial.println("[SYS] no crash report");
+        }
       } else if (cmd == "BATTLOG") {
         BatteryLog::flush();
         BatteryLog::dump(logSerial);
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO
+      } else if (cmd == "CHGREGS") {
+        // BQ25896 register dump (REG02 bit6 = continuous ADC, REG07 = watchdog).
+        BoardT5S3::ScopedI2CLock lock;
+        for (uint8_t r = 0; r <= 0x14; ++r) {
+          Wire.beginTransmission(T5S3_BQ25896_ADDR);
+          Wire.write(r);
+          uint8_t v = 0xFF;
+          if (Wire.endTransmission(false) == 0 && Wire.requestFrom(static_cast<uint8_t>(T5S3_BQ25896_ADDR), static_cast<uint8_t>(1)) == 1) {
+            v = Wire.read();
+          }
+          logSerial.printf("[CHG] REG%02X=0x%02X\n", r, v);
+        }
+#endif
       } else if (cmd == "BATTERY") {
         static const BatteryMonitor battery;
         logSerial.printf("[BATT] ui percent=%u usb=%d charging=%d\n", powerManager.getBatteryPercentage(),
@@ -590,6 +783,15 @@ void loop() {
     powerManager.setLightSleepAllowed(false);
     BatteryLog::noteActivity();
   }
+
+#if EPUB_IMAGE_GRAY8
+  // Write .pxg caches of newly decoded images once the reader is idle, so the
+  // SD write is not on the page-render path.
+  if (millis() - lastActivityTime > 1000 && !RenderLock::peek() && Gray8ImageCache::hasPendingSaves()) {
+    RenderLock lock;
+    Gray8ImageCache::flushPendingSaves();
+  }
+#endif
 
   // Let wake continue as soon as its hold has been verified. The release can
   // arrive after setup, so consume that one input frame rather than making it
@@ -749,8 +951,16 @@ void loop() {
     if (gpio.isUsbConnected()) f |= BatteryLog::FLAG_USB;
     if (powerManager.lightSleepAllowed()) f |= BatteryLog::FLAG_LIGHT_SLEEP;
     if (display.isFrontlightOn()) f |= BatteryLog::FLAG_FRONTLIGHT;
+    if (idleLongTick) f |= BatteryLog::FLAG_EXP_TICK;
+    if (gpio.isTouchAsleep()) f |= BatteryLog::FLAG_TOUCH_SLEEP;
     BatteryLog::tick(f);
+    static bool sleepReported = false;
+    if (!sleepReported) {
+      sleepReported = true;
+      BatteryLog::reportDeepSleep(gpio.isUsbConnected());
+    }
   }
+  SdLog::tick(SETTINGS.sdCardLog);
 
   const unsigned long activityStartTime = millis();
   activityManager.loop();
@@ -780,15 +990,54 @@ void loop() {
       // Not while USB is attached (USB serial drops in light sleep, and the
       // battery is charging anyway), the front light is on (its PWM stops),
       // or a render is in flight.
-      bool sleepOk = !gpio.isUsbConnected() && !display.isFrontlightOn() && !RenderLock::peek();
-#if IDLE_LIGHT_SLEEP_AB_MIN > 0
-      // A/B power test: alternate light sleep on/off every N minutes on battery.
-      if ((millis() / (IDLE_LIGHT_SLEEP_AB_MIN * 60000UL)) % 2 == 1) sleepOk = false;
-#endif
+      const bool sleepOk = !gpio.isUsbConnected() && !display.isFrontlightOn() && !RenderLock::peek();
       powerManager.setLightSleepAllowed(sleepOk);
 #endif
+      // Touch sleep (setting): after TOUCH_SLEEP_IDLE_MS idle on battery, either
+      // on a book page only or anywhere. Any button press wakes it again.
+      bool wantTouchSleep = false;
+      if (gpio.hasTouch() && (IDLE_POWER_TEST_ON_USB || !gpio.isUsbConnected()) &&
+          millis() - lastActivityTime >= TOUCH_SLEEP_IDLE_MS) {
+        wantTouchSleep = SETTINGS.touchSleep == CrossPointSettings::TOUCH_SLEEP_ALWAYS ||
+                         (SETTINGS.touchSleep == CrossPointSettings::TOUCH_SLEEP_READING &&
+                          activityManager.isCurrentReaderActivity());
+      }
+      if (wantTouchSleep != gpio.isTouchAsleep()) {
+        gpio.setTouchSleep(wantTouchSleep);
+        LOG_DBG("PWR", "Touch %s", wantTouchSleep ? "asleep" : "awake");
+        if (gpio.isTouchAsleep()) refreshTouchIcon();
+      }
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO && IDLE_LIGHT_SLEEP
+      // Slow tick on battery, with GPIO wake so buttons/touch stay instant.
+      idleLongTick = (sleepOk || IDLE_POWER_TEST_ON_USB) && static_cast<long>(millis() - fastPollUntil) >= 0;
+      if (idleLongTick) {
+        IdleWake::arm(!gpio.isTouchAsleep());
+        if (IdleWake::wait(IDLE_TICK_MS)) {
+          fastPollUntil = millis() + 1000;
+          LOG_DBG("PWR", "Idle wake by input pin");
+        }
+      } else if (sleepOk || IDLE_POWER_TEST_ON_USB) {
+        IdleWake::disarm();
+        delay(10);
+      } else {
+        IdleWake::disarm();
+        delay(50);
+      }
+#else
       delay(50);
+#endif
     } else {
+      idleLongTick = false;
+#if defined(FREEINK_DEVICE_LILYGO) && FREEINK_DEVICE_LILYGO && IDLE_LIGHT_SLEEP
+      IdleWake::disarm();
+#endif
+      if (gpio.isTouchAsleep()) {
+        gpio.setTouchSleep(false);
+        LOG_DBG("PWR", "Touch awake");
+        // Clear the crossed-out icon; coalesces with the page turn that
+        // usually caused the wake, so it costs nothing extra then.
+        if (activityManager.isCurrentReaderActivity()) activityManager.requestUpdate();
+      }
       // Short delay to prevent tight loop while still being responsive
       delay(10);
     }

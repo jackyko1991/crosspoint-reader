@@ -243,6 +243,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // user button and the GT911 capacitive home key). Unused on other boards.
   uint8_t shortIo48Btn = IGNORE;
   uint8_t shortHomeBtn = IGNORE;
+  // T5S3: put the touch controller to sleep after a while idle (saves ~6 mA).
+  // A button press wakes it. NEVER / WHILE_READING (book page only) / ALWAYS.
+  enum TOUCH_SLEEP { TOUCH_SLEEP_NEVER = 0, TOUCH_SLEEP_READING = 1, TOUCH_SLEEP_ALWAYS = 2 };
+  uint8_t touchSleep = TOUCH_SLEEP_READING;
   // EPUB reading orientation settings
   // 0 = portrait (default), 1 = landscape clockwise, 2 = inverted, 3 = landscape counter-clockwise
   uint8_t orientation = PORTRAIT;
@@ -306,6 +310,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char dictionaryName[32] = "";
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
+  // Append log lines to /.crosspoint/logs/log.txt (0 = off, 1 = on)
+  uint8_t sdCardLog = 0;
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when finished (0 = disabled, 1 = enabled)

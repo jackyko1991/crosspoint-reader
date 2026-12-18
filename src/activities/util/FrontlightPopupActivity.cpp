@@ -129,6 +129,11 @@ void FrontlightPopupActivity::loop() {
   }
 
   const uint8_t brightnessBefore = brightness_;
+  // BOOT (nav up) brightens, IO48 (nav down) dims; holding repeats.
+  buttonNavigator_.onPressAndContinuous({MappedInputManager::Button::NavPrevious},
+                                        [this] { adjustBrightness(STEP_PERCENT); });
+  buttonNavigator_.onPressAndContinuous({MappedInputManager::Button::NavNext},
+                                        [this] { adjustBrightness(-STEP_PERCENT); });
   buttonNavigator_.onPressAndContinuous({MappedInputManager::Button::Left},
                                         [this] { adjustBrightness(-STEP_PERCENT); });
   buttonNavigator_.onPressAndContinuous({MappedInputManager::Button::Right},

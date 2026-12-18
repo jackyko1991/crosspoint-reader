@@ -101,7 +101,7 @@ struct ThemeMetrics {
   int textFieldLineEndOffset;
 };
 
-enum UIIcon { None = 0, Folder, Text, Image, Book, File, Recent, Settings, Transfer, Library, Wifi, Hotspot, Bookmark };
+enum UIIcon { None = 0, Folder, Text, Image, Book, File, Recent, Settings, Transfer, Library, Wifi, Hotspot, Bookmark, Usb };
 
 // Default theme implementation (Classic Theme)
 // Additional themes can inherit from this and override methods as needed
@@ -228,6 +228,17 @@ class BaseTheme {
 
   // Shared constants and helpers for battery drawing (used by all themes)
   static constexpr int batteryPercentSpacing = 4;
+
+ public:
+  // Touch-status icon in the reader status bar (touch boards): a pointing hand,
+  // crossed out while the touch controller sleeps. touchIconRect is where the
+  // last drawStatusBar() put it (width 0 = not shown), so the icon alone can be
+  // redrawn when touch falls asleep without re-rendering the page.
+  static constexpr int touchIconSize = 16;
+  static void drawTouchIcon(const GfxRenderer& renderer, int x, int y, bool asleep);
+  static Rect touchIconRect;
+
+ protected:
   static void drawBatteryOutline(const GfxRenderer& renderer, int x, int y, int battWidth, int rectHeight);
   static void drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX, int boltY);
 };

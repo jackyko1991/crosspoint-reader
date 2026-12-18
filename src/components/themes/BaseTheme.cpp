@@ -93,6 +93,27 @@ void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t
   }
 }
 
+Rect BaseTheme::touchIconRect{0, 0, 0, 0};
+
+void BaseTheme::drawTouchIcon(const GfxRenderer& renderer, const int x, const int y, const bool asleep) {
+  static constexpr const char* kHand[touchIconSize] = {
+      "......##........", ".....#..#.......", ".....#..#.......", ".....#..#.......",
+      ".....#..#.......", ".....#..####....", ".....#..#..#####", "..##.#..#..#..##",
+      ".#..##..#..#..##", ".#...#.........#", ".#.............#", "..#............#",
+      "..#...........#.", "...#..........#.", "....#.........#.", ".....#########..",
+  };
+  for (int row = 0; row < touchIconSize; ++row) {
+    for (int col = 0; col < touchIconSize; ++col) {
+      if (kHand[row][col] == '#') renderer.drawPixel(x + col, y + row, true);
+    }
+  }
+  if (asleep) {
+    // Diagonal strike-through with a white edge so it reads over the outline.
+    renderer.drawLine(x, y + touchIconSize, x + touchIconSize, y, 3, false);
+    renderer.drawLine(x, y + touchIconSize - 1, x + touchIconSize - 1, y, 2, true);
+  }
+}
+
 void BaseTheme::drawBatteryLeft(const GfxRenderer& renderer, Rect rect, const bool showPercentage) const {
   // Left aligned: icon on left, percentage on right (reader mode)
   const uint16_t percentage = powerManager.getBatteryPercentage();
@@ -886,6 +907,18 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     }
 
     leftClusterWidth += batteryWidth;
+  }
+
+  // Touch status (touch boards): hand icon right of the battery, crossed out
+  // while the touch controller is asleep.
+  touchIconRect = Rect{0, 0, 0, 0};
+  if (gpio.hasTouch()) {
+    constexpr int gap = 10;
+    const int iconX = leftClusterX + leftClusterWidth + (leftClusterWidth > 0 ? gap : 0);
+    const int iconY = textY + std::max(0, (renderer.getLineHeight(SMALL_FONT_ID) - touchIconSize) / 2);
+    drawTouchIcon(renderer, iconX, iconY, gpio.isTouchAsleep());
+    touchIconRect = Rect{iconX - 1, iconY - 1, touchIconSize + 3, touchIconSize + 3};
+    leftClusterWidth += (leftClusterWidth > 0 ? gap : 0) + touchIconSize;
   }
 
   // Draw Clock (X3 only — DS3231 RTC)

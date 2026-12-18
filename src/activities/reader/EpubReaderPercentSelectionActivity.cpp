@@ -102,6 +102,17 @@ void EpubReaderPercentSelectionActivity::loop() {
     return;
   }
 
+  // Touch boards (T5S3) have only the up/down nav buttons: BOOT (nav up)
+  // increases, IO48 (nav down) decreases. A press is the small step; holding
+  // repeats with the large step.
+  if (mappedInput.hasTouch()) {
+    buttonNavigator.onPress({MappedInputManager::Button::NavPrevious}, [this] { adjustPercent(kSmallStep); });
+    buttonNavigator.onPress({MappedInputManager::Button::NavNext}, [this] { adjustPercent(-kSmallStep); });
+    buttonNavigator.onContinuous({MappedInputManager::Button::NavPrevious}, [this] { adjustPercent(kLargeStep); });
+    buttonNavigator.onContinuous({MappedInputManager::Button::NavNext}, [this] { adjustPercent(-kLargeStep); });
+    return;
+  }
+
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustPercent(-kSmallStep); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { adjustPercent(kSmallStep); });
 
@@ -152,9 +163,12 @@ void EpubReaderPercentSelectionActivity::render(RenderLock&&) {
   // Two-line step hint built from separate label + value strings (front buttons = fine step, side
   // buttons = coarse step), so the layout doesn't depend on a separator hidden in translated text.
   char line[64];
-  snprintf(line, sizeof(line), "%s %d%%", I18N.get(StrId::STR_STEP_HINT_FRONT), kSmallStep);
+  const bool navButtonsOnly = mappedInput.hasTouch();
+  snprintf(line, sizeof(line), "%s %d%%",
+           I18N.get(navButtonsOnly ? StrId::STR_STEP_HINT_NAV : StrId::STR_STEP_HINT_FRONT), kSmallStep);
   UITheme::drawCenteredText(renderer, screen, SMALL_FONT_ID, barY + 30, line, true);
-  snprintf(line, sizeof(line), "%s %d%%", I18N.get(StrId::STR_STEP_HINT_SIDE), kLargeStep);
+  snprintf(line, sizeof(line), "%s %d%%",
+           I18N.get(navButtonsOnly ? StrId::STR_STEP_HINT_HOLD : StrId::STR_STEP_HINT_SIDE), kLargeStep);
   UITheme::drawCenteredText(renderer, screen, SMALL_FONT_ID, barY + 52, line, true);
 
   // Button hints follow the current front button layout.

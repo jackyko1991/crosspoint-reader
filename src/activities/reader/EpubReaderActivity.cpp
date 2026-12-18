@@ -329,24 +329,11 @@ void EpubReaderActivity::openDictionaryWordSelect() {
                          [this](const ActivityResult&) { requestUpdate(); });
 }
 
-#ifndef READER_GRAY_IDLE_MS
-#define READER_GRAY_IDLE_MS 800
-#endif
-
 void EpubReaderActivity::loop() {
   // First page is on screen: now persist "last opened book" + recents.
   if (openStateSavePending && lastRenderCompleteMs != 0 && !RenderLock::peek()) saveOpenState();
-  {
-    int ix = 0, iy = 0;
-    if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchDown(ix, iy) ||
-        mappedInput.isScreenTouchHeld(ix, iy)) {
-      const uint32_t now = millis();
-      lastInputMs = now ? now : 1;
-    }
-  }
-  if (grayPending && !grayOnlyRequested && !RenderLock::peek() &&
-      millis() - lastInputMs.load() >= READER_GRAY_IDLE_MS && millis() - lastRenderCompleteMs >= READER_GRAY_IDLE_MS) {
-    grayOnlyRequested = true;
+  deferredGray.noteInput(mappedInput);
+  if (deferredGray.shouldRequest(RenderLock::peek(), lastRenderCompleteMs)) {
     requestUpdate();
   }
 
@@ -384,6 +371,13 @@ void EpubReaderActivity::loop() {
             p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);  // scan only, no pixels
             scope.endScanAndPrewarm();
             LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
+          }
+          // Image look-ahead: decode (or load the cached gray copy of) the next
+          // page's images into PSRAM now, so turning to it skips that work.
+          for (const auto& el : p->elements) {
+            if (el && el->getTag() == TAG_PageImage) {
+              static_cast<const PageImage*>(el.get())->getImageBlock().predecode(renderer);
+            }
           }
         }
       }
@@ -924,6 +918,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       onGoHome();
       return;
     }
+    case EpubReaderMenuActivity::MenuAction::USB_TRANSFER: {
+      activityManager.goToUsbTransfer();  // the reader saves progress and closes the book on exit
+      return;
+    }
     case EpubReaderMenuActivity::MenuAction::DELETE_CACHE: {
       {
         RenderLock lock(*this);
@@ -1114,8 +1112,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   if (!epub) {
     return;
   }
-  grayOnlyRender = grayOnlyRequested.exchange(false) && grayPending &&
-                   millis() - lastInputMs.load() >= READER_GRAY_IDLE_MS;
+  deferredGray.latch();
 
   const auto showPendingSyncSaveError = [this]() {
     if (!pendingSyncSaveError) return;
@@ -1175,7 +1172,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   }
   // True gray: reserve a strip between the text and the status bar for the
   // "Loading" label shown until the gray pass lands.
-  if (SETTINGS.trueGrayRendering && renderer.supportsGray8()) {
+  if (ReaderUtils::trueGrayEnabled(renderer)) {
     orientedMarginBottom += renderer.getLineHeight(UI_10_FONT_ID) + 4;
   }
 
@@ -1623,23 +1620,19 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   scope.endScanAndPrewarm();
   const auto tPrewarm = millis();
 
-  const bool trueGray = SETTINGS.trueGrayRendering && renderer.supportsGray8();
-  if (grayOnlyRender && trueGray) {
-    grayOnlyRender = false;
-    grayPending = false;
-    uint8_t dark = 0, light = 0;
-    SETTINGS.textGrayLevels(dark, light);
-    if (renderer.beginGray8(dark, light)) {
-      page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
-      renderStatusBar();
-      const auto tGrayRender = millis();
-      renderer.displayGray8Buffer();
-      LOG_DBG("ERS", "Deferred gray: render=%lums display=%lums", tGrayRender - t0, millis() - tGrayRender);
-      return;
-    }
+  const bool trueGray = ReaderUtils::trueGrayEnabled(renderer);
+  const auto drawGrayPage = [&]() {
+    page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+    renderStatusBar();
+  };
+  unsigned long tGrayRender = 0;
+  // A failed deferred gray pass (e.g. no memory for the gray buffer) must not
+  // re-arm itself, or it would redraw the B/W page every idle interval.
+  const bool deferredAttempt = deferredGray.take();
+  if (deferredAttempt && trueGray && ReaderUtils::renderTrueGray(renderer, drawGrayPage, &tGrayRender)) {
+    LOG_DBG("ERS", "Deferred gray: render=%lums display=%lums", tGrayRender - t0, millis() - tGrayRender);
+    return;
   }
-  grayOnlyRender = false;
-  grayPending = false;
 
   const bool pageHasImages = page->hasImages();
   const bool pageHasImagesNeedingDecode = pageHasImages && page->hasImagesNeedingDecode();
@@ -1656,18 +1649,11 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // push it once (one flash) instead of a fast B/W preview followed by the
   // gray redraw. Pages with images still to decode keep the preview so the
   // text is readable while the image decodes.
-  if (trueGray && !SETTINGS.grayQuickPreview && !pageHasImagesNeedingDecode) {
-    uint8_t dark = 0, light = 0;
-    SETTINGS.textGrayLevels(dark, light);
-    if (renderer.beginGray8(dark, light)) {
-      page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
-      renderStatusBar();
-      const auto tGrayRender = millis();
-      renderer.displayGray8Buffer();
-      LOG_DBG("ERS", "Page render (gray): prewarm=%lums render=%lums display=%lums", tPrewarm - t0,
-              tGrayRender - tPrewarm, millis() - tGrayRender);
-      return;
-    }
+  if (trueGray && !SETTINGS.grayQuickPreview && !pageHasImagesNeedingDecode &&
+      ReaderUtils::renderTrueGray(renderer, drawGrayPage, &tGrayRender)) {
+    LOG_DBG("ERS", "Page render (gray): prewarm=%lums render=%lums display=%lums", tPrewarm - t0,
+            tGrayRender - tPrewarm, millis() - tGrayRender);
+    return;
   }
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
   const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
@@ -1755,7 +1741,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   // redraw it in 8-bit gray (anti-aliased text, full-range images) and push it
   // with the multi-level waveform. Replaces the 2-plane grayscale pass below.
   if (trueGray) {
-    grayPending = true;
+    deferredGray.pending = !deferredAttempt;
     LOG_DBG("ERS", "Page render: prewarm=%lums bw_render=%lums display=%lums (gray deferred)", tPrewarm - t0,
             tBwRender - tPrewarm, tDisplay - tBwRender);
     return;

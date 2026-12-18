@@ -340,6 +340,9 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                           "shortIo48Btn", StrId::STR_CAT_CONTROLS),
         SettingInfo::Enum(StrId::STR_SHORT_HOME_BTN, &CrossPointSettings::shortHomeBtn, shortBtnOptions,
                           "shortHomeBtn", StrId::STR_CAT_CONTROLS),
+        SettingInfo::Enum(StrId::STR_TOUCH_SLEEP, &CrossPointSettings::touchSleep,
+                          {StrId::STR_NEVER, StrId::STR_WHILE_READING, StrId::STR_ALWAYS}, "touchSleep",
+                          StrId::STR_CAT_SYSTEM),
 #endif
         SettingInfo::Toggle(StrId::STR_PWR_BTN_FOOTNOTE_BACK, &CrossPointSettings::pwrBtnFootnoteBack,
                             "pwrBtnFootnoteBack", StrId::STR_CAT_CONTROLS),
@@ -357,6 +360,8 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                             "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM),
         SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                             "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM),
+        SettingInfo::Toggle(StrId::STR_SD_CARD_LOG, &CrossPointSettings::sdCardLog, "sdCardLog",
+                            StrId::STR_CAT_SYSTEM),
 
         // OPDS download folder: persisted + web-exposed, but category-less so it
         // is hidden from the on-device Settings screen (edited via OPDS UI).

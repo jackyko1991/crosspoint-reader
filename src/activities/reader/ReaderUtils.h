@@ -7,6 +7,8 @@
 #include <Logging.h>
 #include <components/bars/tap-zones.h>
 
+#include <atomic>
+
 #include "MappedInputManager.h"
 #include "activities/ActivityManager.h"
 
@@ -181,6 +183,79 @@ void renderAntiAliased(GfxRenderer& renderer, RenderFn&& renderFn) {
 
   renderer.restoreBwBuffer();
 }
+
+// --- True 8-bit gray page rendering (multi-level panels, e.g. T5S3) ---
+// On boards without a GRAY8 page buffer (X4/X3) trueGrayEnabled() is false and
+// the readers keep their B/W + 2-plane anti-aliasing path.
+
+// A deferred gray pass only starts once there has been no input for this long,
+// so the next page turn never waits on the ~1.4 s multi-level refresh.
+#ifndef READER_GRAY_IDLE_MS
+#define READER_GRAY_IDLE_MS 800
+#endif
+
+inline bool trueGrayEnabled(const GfxRenderer& renderer) {
+  return SETTINGS.trueGrayRendering && renderer.supportsGray8();
+}
+
+// Draw the page (drawFn) straight into the gray page buffer and push it with
+// one multi-level refresh. Returns false (nothing drawn or shown) when the gray
+// buffer is unavailable; the caller then falls back to B/W. drawnMs, if given,
+// receives the time drawing finished (for render/display timing logs).
+template <typename DrawFn>
+bool renderTrueGray(GfxRenderer& renderer, DrawFn&& drawFn, unsigned long* drawnMs = nullptr) {
+  uint8_t dark = 0, light = 0;
+  SETTINGS.textGrayLevels(dark, light);
+  if (!renderer.beginGray8(dark, light)) return false;
+  drawFn();
+  if (drawnMs) *drawnMs = millis();
+  renderer.displayGray8Buffer();
+  return true;
+}
+
+// "Quick B/W Preview" state: the fast B/W page is shown first; the gray redraw
+// is requested from loop() once input has been idle for READER_GRAY_IDLE_MS.
+struct DeferredGrayPass {
+  std::atomic<uint32_t> lastInputMs{0};
+  std::atomic<bool> pending{false};    // B/W preview on screen, gray pass owed
+  std::atomic<bool> requested{false};  // loop() asked for the gray-only render
+  bool grayOnlyRender = false;         // render task only
+
+  bool inputIdle() const { return millis() - lastInputMs.load() >= READER_GRAY_IDLE_MS; }
+
+  // loop(): record any button/touch activity.
+  void noteInput(const MappedInputManager& input) {
+    int ix = 0, iy = 0;
+    if (input.wasAnyPressed() || input.wasAnyReleased() || input.wasScreenTouchDown(ix, iy) ||
+        input.isScreenTouchHeld(ix, iy)) {
+      const uint32_t now = millis();
+      lastInputMs = now ? now : 1;
+    }
+  }
+
+  // loop(): true when the pending gray pass should run now; the caller then
+  // calls requestUpdate(). renderBusy = RenderLock::peek().
+  bool shouldRequest(bool renderBusy, unsigned long lastRenderCompleteMs) {
+    if (pending && !requested && !renderBusy && inputIdle() &&
+        millis() - lastRenderCompleteMs >= READER_GRAY_IDLE_MS) {
+      requested = true;
+      return true;
+    }
+    return false;
+  }
+
+  // render(): latch whether this render is the deferred gray-only pass.
+  void latch() { grayOnlyRender = requested.exchange(false) && pending && inputIdle(); }
+
+  // Page draw: returns the latched gray-only flag and clears the pending pass
+  // (this render replaces whatever was owed).
+  bool take() {
+    const bool grayOnly = grayOnlyRender;
+    grayOnlyRender = false;
+    pending = false;
+    return grayOnly;
+  }
+};
 
 struct BackNavCallback {
   void* ctx;

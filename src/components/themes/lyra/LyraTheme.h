@@ -2,6 +2,22 @@
 
 // Plain list rows (chapters, settings, files). Boards with a touch panel can
 // raise these for easier tapping.
+// Scroll bar beside long lists. Wider than about 6 px it is drawn as an
+// outlined track with a solid thumb, easier to notice on e-ink.
+#ifndef LYRA_SCROLLBAR_WIDTH
+#define LYRA_SCROLLBAR_WIDTH 4
+#endif
+#ifndef LYRA_TAB_BAR_HEIGHT
+#define LYRA_TAB_BAR_HEIGHT 40
+#endif
+#ifndef LYRA_TAB_FONT_ID
+#define LYRA_TAB_FONT_ID UI_10_FONT_ID
+#endif
+// Touch boards: spread the tabs evenly over the full width, so every tab is a
+// wide target instead of just its label.
+#ifndef LYRA_TAB_FILL_WIDTH
+#define LYRA_TAB_FILL_WIDTH 0
+#endif
 #ifndef LYRA_LIST_ROW_HEIGHT
 #define LYRA_LIST_ROW_HEIGHT 40
 #endif
@@ -29,8 +45,8 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .menuRowHeight = 64,
                                  .menuSpacing = 8,
                                  .tabSpacing = 8,
-                                 .tabBarHeight = 40,
-                                 .scrollBarWidth = 4,
+                                 .tabBarHeight = LYRA_TAB_BAR_HEIGHT,
+                                 .scrollBarWidth = LYRA_SCROLLBAR_WIDTH,
                                  .scrollBarRightOffset = 5,
                                  .homeTopPadding = 56,
                                  .homeCoverHeight = 226,

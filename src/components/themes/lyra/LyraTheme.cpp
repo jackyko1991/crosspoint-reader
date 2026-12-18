@@ -28,6 +28,7 @@
 #include "components/icons/library.h"
 #include "components/icons/recent.h"
 #include "components/icons/settings2.h"
+#include "components/icons/usb.h"
 #include "components/icons/text24.h"
 #include "components/icons/transfer.h"
 #include "components/icons/wifi.h"
@@ -80,6 +81,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return HotspotIcon;
       case UIIcon::Bookmark:
         return BookmarkIcon;
+      case UIIcon::Usb:
+        return UsbIcon;
       default:
         return nullptr;
     }
@@ -177,33 +180,68 @@ void LyraTheme::drawSubHeader(const GfxRenderer& renderer, Rect rect, const char
   renderer.drawLine(rect.x, rect.y + rect.height - 1, rect.x + rect.width - 1, rect.y + rect.height - 1, true);
 }
 
+namespace {
+// Horizontal slot of each tab: [left, left + width) for the label block, plus
+// the full hit range used by touch.
+struct TabSlot {
+  int x;      // left edge of the drawn tab
+  int width;  // drawn width
+  int hitL;   // touch hit range
+  int hitR;
+};
+
+std::vector<TabSlot> layoutTabs(const GfxRenderer& renderer, const Rect& rect, const std::vector<TabInfo>& tabs,
+                                int pad, int spacing, int sidePad) {
+  std::vector<TabSlot> slots;
+  slots.reserve(tabs.size());
+#if LYRA_TAB_FILL_WIDTH
+  const int n = static_cast<int>(tabs.size());
+  const int inner = rect.width - 2 * sidePad;
+  for (int i = 0; i < n; i++) {
+    const int l = rect.x + sidePad + inner * i / n;
+    const int r = rect.x + sidePad + inner * (i + 1) / n;
+    const int hl = (i == 0) ? rect.x : l;
+    const int hr = (i == n - 1) ? rect.x + rect.width : r;
+    slots.push_back({l + spacing / 2, r - l - spacing, hl, hr});
+  }
+  (void)renderer;
+  (void)pad;
+#else
+  int currentX = rect.x + sidePad;
+  for (size_t i = 0; i < tabs.size(); i++) {
+    const int tabWidth = renderer.getTextWidth(LYRA_TAB_FONT_ID, tabs[i].label, EpdFontFamily::REGULAR) + 2 * pad;
+    const int left = (i == 0) ? rect.x : currentX - spacing / 2;
+    slots.push_back({currentX, tabWidth, left, currentX + tabWidth + spacing / 2});
+    currentX += tabWidth + spacing;
+  }
+#endif
+  return slots;
+}
+}  // namespace
+
 void LyraTheme::drawTabBar(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs,
                            bool selected) const {
-  int currentX = rect.x + LyraMetrics::values.contentSidePadding;
-
   if (selected) {
     renderer.fillRectDither(rect.x, rect.y, rect.width, rect.height, Color::LightGray);
   }
+  const auto slots = layoutTabs(renderer, rect, tabs, hPaddingInSelection, LyraMetrics::values.tabSpacing,
+                                LyraMetrics::values.contentSidePadding);
+  const int textY = rect.y + (rect.height - 3 - renderer.getLineHeight(LYRA_TAB_FONT_ID)) / 2;
 
-  for (const auto& tab : tabs) {
-    const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, tab.label, EpdFontFamily::REGULAR);
-
+  for (size_t i = 0; i < tabs.size(); i++) {
+    const auto& tab = tabs[i];
+    const TabSlot& s = slots[i];
     if (tab.selected) {
       if (selected) {
-        renderer.fillRoundedRect(currentX, rect.y + 1, textWidth + 2 * hPaddingInSelection, rect.height - 4,
-                                 cornerRadius, Color::Black);
+        renderer.fillRoundedRect(s.x, rect.y + 1, s.width, rect.height - 4, cornerRadius, Color::Black);
       } else {
-        renderer.fillRectDither(currentX, rect.y, textWidth + 2 * hPaddingInSelection, rect.height - 3,
-                                Color::LightGray);
-        renderer.drawLine(currentX, rect.y + rect.height - 3, currentX + textWidth + 2 * hPaddingInSelection,
-                          rect.y + rect.height - 3, 2, true);
+        renderer.fillRectDither(s.x, rect.y, s.width, rect.height - 3, Color::LightGray);
+        renderer.drawLine(s.x, rect.y + rect.height - 3, s.x + s.width, rect.y + rect.height - 3, 2, true);
       }
     }
-
-    renderer.drawText(UI_10_FONT_ID, currentX + hPaddingInSelection, rect.y + 6, tab.label, !(tab.selected && selected),
-                      EpdFontFamily::REGULAR);
-
-    currentX += textWidth + LyraMetrics::values.tabSpacing + 2 * hPaddingInSelection;
+    const int textWidth = renderer.getTextWidth(LYRA_TAB_FONT_ID, tab.label, EpdFontFamily::REGULAR);
+    renderer.drawText(LYRA_TAB_FONT_ID, s.x + (s.width - textWidth) / 2, textY, tab.label,
+                      !(tab.selected && selected), EpdFontFamily::REGULAR);
   }
 
   renderer.drawLine(rect.x, rect.y + rect.height - 1, rect.x + rect.width - 1, rect.y + rect.height - 1, true);
@@ -214,20 +252,14 @@ bool LyraTheme::tabIndexFromPoint(const GfxRenderer& renderer, const Rect rect, 
   if (tabs.empty() || y < rect.y || y >= rect.y + rect.height) {
     return false;
   }
-
-  int currentX = rect.x + LyraMetrics::values.contentSidePadding;
-  for (size_t i = 0; i < tabs.size(); i++) {
-    const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, tabs[i].label, EpdFontFamily::REGULAR);
-    const int tabWidth = textWidth + 2 * hPaddingInSelection;
-    const int left = (i == 0) ? rect.x : currentX - LyraMetrics::values.tabSpacing / 2;
-    const int right = currentX + tabWidth + LyraMetrics::values.tabSpacing / 2;
-    if (x >= left && x < right) {
+  const auto slots = layoutTabs(renderer, rect, tabs, hPaddingInSelection, LyraMetrics::values.tabSpacing,
+                                LyraMetrics::values.contentSidePadding);
+  for (size_t i = 0; i < slots.size(); i++) {
+    if (x >= slots[i].hitL && x < slots[i].hitR) {
       index = static_cast<int>(i);
       return true;
     }
-    currentX += tabWidth + LyraMetrics::values.tabSpacing;
   }
-
   return false;
 }
 
@@ -264,9 +296,16 @@ void LyraTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, 
     const int currentPage = selectedIndex / pageItems;
     const int scrollBarY = rect.y + ((scrollAreaHeight - scrollBarHeight) * currentPage) / (totalPages - 1);
     const int scrollBarX = rect.x + rect.width - LyraMetrics::values.scrollBarRightOffset;
-    renderer.drawLine(scrollBarX, rect.y, scrollBarX, rect.y + scrollAreaHeight, true);
-    renderer.fillRect(scrollBarX - LyraMetrics::values.scrollBarWidth, scrollBarY, LyraMetrics::values.scrollBarWidth,
-                      scrollBarHeight, true);
+    const int barW = LyraMetrics::values.scrollBarWidth;
+    if (barW > 6) {
+      // Outlined track the full list height, solid thumb for the visible page.
+      renderer.drawRect(scrollBarX - barW, rect.y, barW, scrollAreaHeight, 2, true);
+      const int thumbH = std::max(scrollBarHeight, 2 * barW);
+      renderer.fillRect(scrollBarX - barW, std::min(scrollBarY, rect.y + scrollAreaHeight - thumbH), barW, thumbH, true);
+    } else {
+      renderer.drawLine(scrollBarX, rect.y, scrollBarX, rect.y + scrollAreaHeight, true);
+      renderer.fillRect(scrollBarX - barW, scrollBarY, barW, scrollBarHeight, true);
+    }
   }
 
   // Draw selection

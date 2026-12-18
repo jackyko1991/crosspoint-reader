@@ -166,6 +166,9 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 #endif
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
 
+  // Boards without a switchable touch rail (T5S3): put the touch controller to
+  // sleep instead, or it keeps scanning through deep sleep.
+  gpio.prepareTouchForDeepSleep();
   freeink::PowerManager::powerDownRailsForSleep();
 
   // Waits for the power button to be physically released (so holding it doesn't

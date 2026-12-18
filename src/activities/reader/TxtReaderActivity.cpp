@@ -60,6 +60,11 @@ void TxtReaderActivity::onExit() {
 }
 
 void TxtReaderActivity::loop() {
+  deferredGray.noteInput(mappedInput);
+  if (deferredGray.shouldRequest(RenderLock::peek(), lastRenderCompleteMs)) {
+    requestUpdate();
+  }
+
   if (ReaderUtils::handleBackNavigation(mappedInput, activityManager, txt ? txt->getPath().c_str() : "",
                                         {this, [](void* ctx) { static_cast<TxtReaderActivity*>(ctx)->onGoHome(); }})) {
     return;
@@ -104,6 +109,11 @@ void TxtReaderActivity::initializeReader() {
   cachedOrientedMarginRight += cachedScreenMargin;
   cachedOrientedMarginBottom +=
       std::max(cachedScreenMargin, static_cast<uint8_t>(UITheme::getInstance().getStatusBarHeight()));
+  // True gray: reserve a strip above the status bar for the "Loading" label of
+  // the quick B/W preview (same layout as the EPUB reader).
+  if (ReaderUtils::trueGrayEnabled(renderer)) {
+    cachedOrientedMarginBottom += renderer.getLineHeight(UI_10_FONT_ID) + 4;
+  }
 
   viewportWidth = renderer.getScreenWidth() - cachedOrientedMarginLeft - cachedOrientedMarginRight;
   const int viewportHeight = renderer.getScreenHeight() - cachedOrientedMarginTop - cachedOrientedMarginBottom;
@@ -315,6 +325,8 @@ void TxtReaderActivity::render(RenderLock&&) {
   if (!txt) {
     return;
   }
+  deferredGray.latch();
+  const bool grayOnlyPass = deferredGray.grayOnlyRender;
 
   // Initialize reader if not done
   if (!initialized) {
@@ -340,9 +352,12 @@ void TxtReaderActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
   renderPage();
+  lastRenderCompleteMs = millis();
 
-  // Save progress
-  saveProgress();
+  // Save progress (the deferred gray redraw shows the same page)
+  if (!grayOnlyPass) {
+    saveProgress();
+  }
 }
 
 void TxtReaderActivity::renderPage() {
@@ -395,11 +410,47 @@ void TxtReaderActivity::renderPage() {
   renderLines();  // scan pass — text accumulated, no drawing
   scope.endScanAndPrewarm();
 
+  // True gray (multi-level panels): draw the page into the gray page buffer
+  // and push it with one gray refresh, or, with "Quick B/W Preview", show the
+  // fast B/W page first and redraw it in gray once input is idle.
+  const bool trueGray = ReaderUtils::trueGrayEnabled(renderer);
+  const auto drawGrayPage = [&]() {
+    renderLines();
+    renderStatusBar();
+  };
+  const auto tStart = millis();
+  unsigned long tGrayRender = 0;
+  // A failed deferred gray pass (e.g. no memory for the gray buffer) must not
+  // re-arm itself, or it would redraw the B/W page every idle interval.
+  const bool deferredAttempt = deferredGray.take();
+  if (deferredAttempt && trueGray && ReaderUtils::renderTrueGray(renderer, drawGrayPage, &tGrayRender)) {
+    LOG_DBG("TRS", "Deferred gray: render=%lums display=%lums", tGrayRender - tStart, millis() - tGrayRender);
+    return;
+  }
+  if (trueGray && !SETTINGS.grayQuickPreview && ReaderUtils::renderTrueGray(renderer, drawGrayPage, &tGrayRender)) {
+    LOG_DBG("TRS", "Page render (gray): render=%lums display=%lums", tGrayRender - tStart, millis() - tGrayRender);
+    return;
+  }
+
   // BW rendering
   renderLines();
   renderStatusBar();
+  if (trueGray) {
+    // "Loading" in the strip reserved above the status bar (see
+    // initializeReader()); the gray redraw replaces the whole page without it.
+    const char* label = tr(STR_LOADING_POPUP);
+    const int lw = renderer.getTextWidth(UI_10_FONT_ID, label);
+    const int lx = (cachedOrientedMarginLeft + (renderer.getScreenWidth() - cachedOrientedMarginRight)) / 2 - lw / 2;
+    const int ly = renderer.getScreenHeight() - cachedOrientedMarginBottom + 2;
+    renderer.drawText(UI_10_FONT_ID, lx, ly, label, true);
+  }
 
   ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+
+  if (trueGray) {
+    deferredGray.pending = !deferredAttempt;
+    return;
+  }
 
   if (SETTINGS.textAntiAliasing) {
     ReaderUtils::renderAntiAliased(renderer, [&renderLines]() { renderLines(); });

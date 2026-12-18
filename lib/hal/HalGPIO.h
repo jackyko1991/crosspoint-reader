@@ -88,6 +88,10 @@ class HalGPIO {
   bool wasHomeKeyPressed() const;
   bool wasHomeKeyTapped() const;
   bool wasHomeKeyLongPressed() const;
+  // Touch controller low-power sleep (T5S3 GT911); no-op without touch.
+  bool setTouchSleep(bool sleep);
+  bool isTouchAsleep() const;
+  void prepareTouchForDeepSleep();
 
   // Verify power button was held long enough after wakeup.
   // Returns true if verification succeeded, false if device should return to sleep.
