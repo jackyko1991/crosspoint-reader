@@ -1,5 +1,7 @@
 #include "GfxRenderer.h"
 
+#include <cstdint>
+
 #if __has_include(<esp_heap_caps.h>)
 #include <esp_heap_caps.h>
 #endif
@@ -224,7 +226,9 @@ bool isEmptyPlaceholder(const EpdGlyph* g, uint32_t cp) {
 }  // namespace
 
 const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, const int resolvedFontId) const {
-  int fallbackId = -1;
+  // Font ids are hashes and may be negative: "no fallback" needs its own value.
+  constexpr int kNone = INT32_MIN;
+  int fallbackId = kNone;
   if (resolvedFontId != requestedFontId) {
     fallbackId = requestedFontId;
   } else {
@@ -251,9 +255,35 @@ const EpdFontFamily* GfxRenderer::glyphFallbackFor(const int requestedFontId, co
       LOG_INF("GFX", "Glyph fallback for font %d: font %d", resolvedFontId, fallbackId);
     }
   }
-  if (fallbackId < 0 || fallbackId == resolvedFontId) return nullptr;
+  if (fallbackId == kNone || fallbackId == resolvedFontId) return nullptr;
   const auto it = fontMap.find(fallbackId);
   return it != fontMap.end() ? &it->second : nullptr;
+}
+
+void GfxRenderer::debugGlyphs(const int fontId, const char* text, const EpdFontFamily::Style style) const {
+  const int resolved = resolveTextFontId(fontId, text, style);
+  const auto it = fontMap.find(resolved);
+  LOG_INF("GLY", "font %d style %d -> resolved %d (sd=%d)%s", fontId, (int)style, resolved,
+          (int)sdCardFonts_.count(resolved), it == fontMap.end() ? " MISSING" : "");
+  if (it == fontMap.end()) return;
+  const EpdFontFamily* fb = glyphFallbackFor(fontId, resolved);
+  for (const auto& e : fontMap) {
+    const EpdFontData* d = e.second.getData(EpdFontFamily::REGULAR);
+    LOG_INF("GLY", "  fontMap %d: sd=%d asc=%d miss=%d", e.first, (int)sdCardFonts_.count(e.first), d ? d->ascender : -1,
+            d ? (int)(d->glyphMissHandler != nullptr) : -1);
+  }
+  const char* cur = text;
+  uint32_t cp;
+  while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&cur)))) {
+    const EpdGlyph* g = it->second.getGlyph(cp, style);
+    const EpdGlyph* f = fb ? fb->getGlyph(cp, style) : nullptr;
+    int32_t sdAdv = -1;
+    const auto sdIt = sdCardFonts_.find(resolved);
+    if (sdIt != sdCardFonts_.end()) sdAdv = sdIt->second->getAdvance(cp, 0);
+    LOG_INF("GLY", "U+%04lX has=%d glyph=%d adv=%d len=%lu w=%d | sdAdv=%ld | fb=%d fbAdv=%d", (unsigned long)cp,
+            (int)it->second.hasCodepoint(cp, style), g != nullptr, g ? g->advanceX : -1,
+            g ? (unsigned long)g->dataLength : 0UL, g ? g->width : -1, (long)sdAdv, f != nullptr, f ? f->advanceX : -1);
+  }
 }
 
 // Translate logical (x,y) coordinates to physical panel coordinates based on current orientation

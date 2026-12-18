@@ -164,6 +164,8 @@ class GfxRenderer {
   FontCacheManager* getFontCacheManager() const { return fontCacheManager_; }
   bool isFontCacheScanning() const;
   const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
+  // Diagnostics: log how `fontId` (and its fallbacks) resolve each codepoint of `text`.
+  void debugGlyphs(int fontId, const char* text, EpdFontFamily::Style style) const;
   void registerSdCardFont(int fontId, SdCardFont* font) {
     glyphFallbackCache_.clear();
     sdCardFonts_[fontId] = font;
