@@ -480,3 +480,18 @@ std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
   serialization::readPod(file, h);
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
 }
+
+bool ImageBlock::predecode(const GfxRenderer& renderer) const {
+#if EPUB_IMAGE_GRAY8
+  if (!renderer.supportsGray8() || imageFailedThisSession(imagePath)) return false;
+  if (Gray8ImageCache::isInRam(imagePath, width, height)) return false;
+  if (!srcPath.empty() && extractFn && !Gray8ImageCache::hasCache(imagePath, width, height) &&
+      !Storage.exists(imagePath.c_str())) {
+    if (!extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) return false;
+  }
+  return Gray8ImageCache::prepare(imagePath, width, height);
+#else
+  (void)renderer;
+  return false;
+#endif
+}

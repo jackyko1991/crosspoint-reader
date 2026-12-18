@@ -83,9 +83,21 @@ struct RamEntry {
   int w = 0, h = 0;
   uint32_t lastUse = 0;
   PsBuf buf;
+  // Non-empty: freshly decoded, its .pxg not yet written. The SD write is
+  // deferred off the page-render path (flushPendingSaves() when idle) and
+  // forced before the entry is dropped.
+  std::string pendingPath;
 };
 RamEntry ramCache[kRamCacheEntries];
 uint32_t useCounter = 0;
+
+void savePxg(const std::string& path, const uint8_t* data, int w, int h);
+
+void releaseEntry(RamEntry& e) {
+  if (!e.pendingPath.empty() && e.buf) savePxg(e.pendingPath, e.buf.get(), e.w, e.h);
+  e.pendingPath.clear();
+  e.buf.reset();
+}
 
 RamEntry* ramFind(uint64_t hash, int w, int h) {
   for (auto& e : ramCache) {
@@ -119,7 +131,7 @@ RamEntry* ramInsert(uint64_t hash, int w, int h, PsBuf buf) {
     }
     if (freeSlot && used() + bytes <= kRamCacheBytes) break;
     if (!victim) break;
-    victim->buf.reset();
+    releaseEntry(*victim);
   }
   for (auto& e : ramCache) {
     if (!e.buf) {
@@ -188,11 +200,14 @@ void savePxg(const std::string& path, const uint8_t* data, int w, int h) {
   hdr[7] = (h >> 8) & 0xFF;
   hdr[8] = kToneTag;
   hdr[9] = 0;
-  bool ok = f.write(hdr, sizeof(hdr)) == sizeof(hdr);
   const size_t total = static_cast<size_t>(w) * h;
+  f.preAllocate(sizeof(hdr) + total);  // contiguous clusters, one FAT update (best effort)
+  bool ok = f.write(hdr, sizeof(hdr)) == sizeof(hdr);
   uint8_t bounce[kIoChunk];
   for (size_t off = 0; ok && off < total;) {
-    const size_t n = std::min(kIoChunk, total - off);
+    // First chunk tops the header up to a 4 KB boundary so later writes are
+    // sector aligned (whole-sector writes skip SdFat's cache copy).
+    const size_t n = std::min(off == 0 ? kIoChunk - sizeof(hdr) : kIoChunk, total - off);
     memcpy(bounce, data + off, n);
     ok = f.write(bounce, n) == n;
     off += n;
@@ -250,17 +265,28 @@ int jpegGrayDraw(JPEGDRAW* d) {
 }
 
 // Baseline JPEG via JPEGDEC, pre-scaled by the largest power of two that
-// still covers the target. Returns nullptr for progressive streams.
-PsBuf decodeBaselineJpeg(uint8_t* data, size_t size, int tw, int th, int& ow, int& oh) {
+// still covers the target. Progressive streams return nullptr (stb decodes
+// them at full quality) unless `progressiveDc`: then JPEGDEC decodes just
+// their first scan, the DC terms, as a 1/8-size image. That is the fallback
+// for progressive images too big for stb, which keeps every coefficient of
+// the full image in PSRAM (2 bytes per pixel and up).
+PsBuf decodeBaselineJpeg(uint8_t* data, size_t size, int tw, int th, int& ow, int& oh, bool progressiveDc = false) {
   std::unique_ptr<JPEGDEC> jpeg(new (std::nothrow) JPEGDEC());
   if (!jpeg || !jpeg->openRAM(data, static_cast<int>(size), jpegGrayDraw)) return nullptr;
-  if (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE) {
-    jpeg->close();
-    return nullptr;
-  }
   const int fw = jpeg->getWidth(), fh = jpeg->getHeight();
+  const bool progressive = jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE;
+  if (progressive && !progressiveDc) {
+    // Hand it to stb unless its coefficient buffer cannot fit at all.
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (static_cast<int64_t>(fw) * fh * 2 <= static_cast<int64_t>(largest) * 9 / 10) {
+      jpeg->close();
+      return nullptr;
+    }
+    LOG_DBG("IMG", "gray8: progressive %dx%d too big for a full decode, using its 1/8 preview scan", fw, fh);
+  }
   int shift = 0;
   while (shift < 3 && (fw >> (shift + 1)) >= tw && (fh >> (shift + 1)) >= th) ++shift;
+  if (progressive) shift = 3;  // JPEGDEC only decodes the DC scan, at 1/8
   static constexpr int kOpts[] = {0, JPEG_SCALE_HALF, JPEG_SCALE_QUARTER, JPEG_SCALE_EIGHTH};
   JpegGrayCtx ctx{nullptr, (fw + (1 << shift) - 1) >> shift, (fh + (1 << shift) - 1) >> shift};
   PsBuf out = allocBuf(static_cast<size_t>(ctx.w) * ctx.h);
@@ -291,6 +317,25 @@ PsBuf decodeWithStb(const uint8_t* data, size_t size, int tw, int th, int& ow, i
   // Luma working set per pixel: 2 B (s=1) .. ~0.16 B (s=8) of coefficients +
   // mask, plus the 1/s^2-size output. Beyond ~4 MP at full size PSRAM can't hold it.
   const bool isJpeg = size > 2 && data[0] == 0xFF && data[1] == 0xD8;
+  if (isJpeg) {
+    // Memory fallback: a source just under 2x the target picks a full-size
+    // decode (~2 B/px of coefficients in one block) that a fragmented PSRAM may
+    // not hold. Then decode a scale step smaller and let the resample upscale
+    // slightly, rather than failing over to the old low-quality cache.
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (static_cast<int64_t>(w) * h * 2 / (scale * scale) > static_cast<int64_t>(largest) * 9 / 10) {
+      // Recently drawn images fragment PSRAM: drop them before settling for a
+      // smaller decode.
+      for (auto& e : ramCache)
+        if (e.buf) releaseEntry(e);
+      largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    }
+    while (scale < 8 && static_cast<int64_t>(w) * h * 2 / (scale * scale) > static_cast<int64_t>(largest) * 9 / 10) {
+      scale *= 2;
+      LOG_DBG("IMG", "gray8: %dx%d needs a smaller decode (largest PSRAM block %u KB), scale 1/%d", w, h,
+              static_cast<unsigned>(largest >> 10), scale);
+    }
+  }
   if (static_cast<int64_t>(w) * h > 4000000LL * (isJpeg ? scale : 1)) {
     LOG_ERR("IMG", "gray8: %dx%d too large for decode", w, h);
     return nullptr;
@@ -389,9 +434,13 @@ PsBuf decodeRawImpl(const std::string& imagePath, int tw, int th) {
   const char* via = "stb";
   if (isJpeg) {
     full = decodeBaselineJpeg(file.get(), size, tw, th, sw, sh);
-    if (full) via = "jpegdec";
+    if (full) via = sw * 8 <= tw ? "jpegdec-dc" : "jpegdec";
   }
   if (!full) full = decodeWithStb(file.get(), size, tw, th, sw, sh);
+  if (!full && isJpeg) {
+    full = decodeBaselineJpeg(file.get(), size, tw, th, sw, sh, true);
+    if (full) via = "jpegdec-dc";
+  }
   file.reset();
   if (!full) return nullptr;
   const auto t1 = millis();
@@ -409,7 +458,7 @@ PsBuf decodeImage(const std::string& imagePath, int tw, int th) {
     // PSRAM may be held by recently drawn images: drop them and retry once.
     bool freed = false;
     for (auto& e : ramCache)
-      if (e.buf) e.buf.reset(), freed = true;
+      if (e.buf) releaseEntry(e), freed = true;
     if (freed) out = decodeRawImpl(imagePath, tw, th);
   }
   if (out && EPUB_IMAGE_GRAY8_GAMMA10 > 0) {
@@ -473,31 +522,85 @@ bool hasCache(const std::string& imagePath, int width, int height) {
   return ok;
 }
 
-bool render(GfxRenderer& renderer, const std::string& imagePath, int x, int y, int width, int height) {
-  if (width <= 0 || height <= 0) return false;
-  const uint64_t hash = pathHash(imagePath);
+namespace {
+RamEntry* findAny(uint64_t hash, int width, int height) {
   RamEntry* e = ramFind(hash, width, height);
   if (!e) {
     // Accept any RAM entry for this path within the same +-1 px tolerance.
     for (auto& r : ramCache)
       if (r.buf && r.hash == hash && sizeMatches(r.w, r.h, width, height)) e = &r;
   }
-  if (!e) {
-    const std::string cachePath = pxgPath(imagePath);
-    int cw = 0, ch = 0;
-    PsBuf buf = loadPxg(cachePath, width, height, cw, ch);
-    if (!buf) {
-      buf = decodeImage(imagePath, width, height);
-      if (!buf) return false;
-      cw = width;
-      ch = height;
-      savePxg(cachePath, buf.get(), cw, ch);
-    }
-    e = ramInsert(hash, cw, ch, std::move(buf));
-    if (!e) return false;
+  return e;
+}
+
+// RAM entry for the image, loading its .pxg or decoding it if needed.
+// Images whose decode failed this session (e.g. a progressive JPEG too large
+// for PSRAM): skip straight to the fallback path instead of re-trying a decode
+// that takes seconds and fails again. Small ring; cleared on restart.
+uint64_t failedHashes[8] = {};
+int failedNext = 0;
+bool decodeFailedBefore(uint64_t hash) {
+  for (const uint64_t h : failedHashes)
+    if (h == hash) return true;
+  return false;
+}
+
+RamEntry* ensure(const std::string& imagePath, int width, int height) {
+  const uint64_t hash = pathHash(imagePath);
+  if (RamEntry* e = findAny(hash, width, height)) return e;
+  if (decodeFailedBefore(hash)) return nullptr;
+  const std::string cachePath = pxgPath(imagePath);
+  int cw = 0, ch = 0;
+  PsBuf buf = loadPxg(cachePath, width, height, cw, ch);
+  if (buf) return ramInsert(hash, cw, ch, std::move(buf));
+  buf = decodeImage(imagePath, width, height);
+  if (!buf) {
+    failedHashes[failedNext] = hash;
+    failedNext = (failedNext + 1) % 8;
+    return nullptr;
   }
+  // Too big for the RAM cache: nothing to defer to, write it now.
+  if (static_cast<size_t>(width) * height > kRamCacheBytes) savePxg(cachePath, buf.get(), width, height);
+  RamEntry* e = ramInsert(hash, width, height, std::move(buf));
+  if (e) e->pendingPath = cachePath;  // written later by flushPendingSaves()
+  return e;
+}
+}  // namespace
+
+bool isInRam(const std::string& imagePath, int width, int height) {
+  return width > 0 && height > 0 && findAny(pathHash(imagePath), width, height) != nullptr;
+}
+
+bool prepare(const std::string& imagePath, int width, int height) {
+  if (width <= 0 || height <= 0) return false;
+  const auto t0 = millis();
+  const bool ok = ensure(imagePath, width, height) != nullptr;
+  LOG_DBG("IMG", "Look-ahead %s %s in %lu ms", ok ? "ready" : "failed", imagePath.c_str(), millis() - t0);
+  return ok;
+}
+
+bool render(GfxRenderer& renderer, const std::string& imagePath, int x, int y, int width, int height) {
+  if (width <= 0 || height <= 0) return false;
+  RamEntry* e = ensure(imagePath, width, height);
+  if (!e) return false;
   draw(renderer, e->buf.get(), e->w, e->h, x, y);
   return true;
+}
+
+bool hasPendingSaves() {
+  for (auto& e : ramCache)
+    if (e.buf && !e.pendingPath.empty()) return true;
+  return false;
+}
+
+void flushPendingSaves() {
+  for (auto& e : ramCache) {
+    if (!e.buf || e.pendingPath.empty()) continue;
+    const auto t0 = millis();
+    savePxg(e.pendingPath, e.buf.get(), e.w, e.h);
+    LOG_DBG("IMG", "Deferred pxg save %dx%d in %lu ms", e.w, e.h, millis() - t0);
+    e.pendingPath.clear();
+  }
 }
 
 }  // namespace Gray8ImageCache

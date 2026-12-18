@@ -40,6 +40,10 @@ class ImageBlock final : public Block {
   bool isEmpty() override { return false; }
 
   void render(GfxRenderer& renderer, const int x, const int y);
+  // Idle look-ahead: make the image ready in the PSRAM cache (load its gray
+  // cache file, or decode it) without drawing, so the page turn that shows it
+  // skips the work. Returns true when something was loaded or decoded.
+  bool predecode(const GfxRenderer& renderer) const;
   bool serialize(HalFile& file);
   static std::unique_ptr<ImageBlock> deserialize(HalFile& file);
 

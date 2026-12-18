@@ -50,4 +50,14 @@ uint8_t* decodeRaw(const std::string& imagePath, int width, int height);
 // Auto-levels (1st..99th percentile) + gamma, in place.
 void toneMap(uint8_t* img, size_t n, float gamma);
 
+// .pxg writes of newly decoded images are deferred off the render path. Call
+// flushPendingSaves() when idle (no render in flight) and before sleep.
+// Look-ahead support: is the image already decoded in PSRAM; and make it so
+// (load .pxg or decode) without drawing. prepare() returns false on failure.
+bool isInRam(const std::string& imagePath, int width, int height);
+bool prepare(const std::string& imagePath, int width, int height);
+
+bool hasPendingSaves();
+void flushPendingSaves();
+
 }  // namespace Gray8ImageCache
