@@ -694,6 +694,20 @@ bool wait(const unsigned long ms) {
   delay(ms);
   return false;
 }
+
+// GPIO interrupt settings survive a software reset (panic, watchdog). A wake
+// pin left armed as low-level and held low (PCA9535 INT pending, touch INT)
+// would fire forever once the GPIO ISR is installed: a boot loop that the
+// power button cannot break. Clear them before anything enables GPIO ISRs.
+void clearAfterReset() {
+  for (const auto p : kPins) {
+    gpio_ll_intr_disable(&GPIO, p);
+    gpio_ll_set_intr_type(&GPIO, p, GPIO_INTR_DISABLE);
+    gpio_ll_wakeup_disable(&GPIO, p);
+  }
+  gpio_ll_clear_intr_status(&GPIO, UINT32_MAX);
+  gpio_ll_clear_intr_status_high(&GPIO, UINT32_MAX);
+}
 }  // namespace IdleWake
 #endif
 
@@ -828,6 +842,9 @@ void setupDisplayAndFonts(bool seamless = false) {
 
 void setup() {
   BoardConfig::holdPowerRails();
+#if FREEINK_DEVICE_LILYGO
+  IdleWake::clearAfterReset();  // also after a build with light sleep left them armed
+#endif
 
 #ifdef ENABLE_SERIAL_LOG
 #ifdef CROSSPOINT_WAIT_FOR_USB_SERIAL
