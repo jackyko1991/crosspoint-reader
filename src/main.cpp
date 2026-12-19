@@ -5,10 +5,9 @@
 #include <BatteryMonitor.h>
 #include <BoardT5S3.h>
 #include <Wire.h>
-#include <esp_intr_alloc.h>
+#include <driver/gpio.h>
 #include <hal/gpio_ll.h>
 #include <soc/gpio_struct.h>
-#include <soc/interrupts.h>
 #endif
 #include <Epub.h>
 #include <FontCacheManager.h>
@@ -624,75 +623,98 @@ static unsigned long fastPollUntil = 0;
 // Early wake for the slow idle tick: BOOT (GPIO0), the PCA9535 button expander
 // INT and the touch INT wake the chip from light sleep and the loop task from
 // its wait, so input stays instant even with a 500 ms tick. Pins are level-low
-// wake sources; the ISR masks its pin until the next arm().
+// wake sources only between arm() and disarm(), around the wait.
 namespace IdleWake {
 // Own binary semaphore: the loop task's notification value is used by
 // ActivityManager to wait for render completion, so it must not be touched here.
 SemaphoreHandle_t wakeSem = nullptr;
 bool installed = false;
-bool armed = false;
-constexpr gpio_num_t kPins[] = {GPIO_NUM_0, static_cast<gpio_num_t>(T5S3_PCA9535_INT),
-                                static_cast<gpio_num_t>(T5S3_TOUCH_INT)};
-intr_handle_t intrHandle = nullptr;
+bool usable = false;
+uint8_t armedMask = 0;  // bit i: kPins[i] is armed
+DRAM_ATTR const gpio_num_t kPins[] = {GPIO_NUM_0, static_cast<gpio_num_t>(T5S3_PCA9535_INT),
+                                      static_cast<gpio_num_t>(T5S3_TOUCH_INT)};
+constexpr size_t kPinCount = sizeof(kPins) / sizeof(kPins[0]);
+constexpr size_t kTouchIdx = 2;
+// Per-minute diagnostics (LOG_INF): slow ticks, wakes and low-at-arm skips by pin.
+volatile uint16_t wakes[kPinCount] = {};
+uint16_t lowSkips[kPinCount] = {};
+uint16_t ticks = 0;
+unsigned long lastReportMs = 0;
 
-// Own handler on the shared GPIO interrupt, allocated from the loop task:
-// gpio_install_isr_service() registers through the IPC task, whose 1 KB stack
-// overflows here.
-void IRAM_ATTR isr(void*) {
-  const uint32_t core = xPortGetCoreID();
-  uint32_t lo = 0;
-  uint32_t hi = 0;
-  gpio_ll_get_intr_status(&GPIO, core, &lo);
-  gpio_ll_get_intr_status_high(&GPIO, core, &hi);
-  for (const auto p : kPins) {
-    const bool fired = p < 32 ? (lo & (1UL << p)) : (hi & (1UL << (p - 32)));
-    if (fired) gpio_ll_intr_disable(&GPIO, p);
-  }
-  gpio_ll_clear_intr_status(&GPIO, lo);
-  gpio_ll_clear_intr_status_high(&GPIO, hi);
+// Per-pin handler on the shared GPIO ISR service (the one attachInterrupt()
+// uses). A level interrupt would refire while the pin is low: mask it.
+void IRAM_ATTR onWakePin(void* arg) {
+  const auto i = reinterpret_cast<uintptr_t>(arg);
+  gpio_ll_intr_disable(&GPIO, kPins[i]);
+  wakes[i] = wakes[i] + 1;
   BaseType_t woken = pdFALSE;
-  if (wakeSem) xSemaphoreGiveFromISR(wakeSem, &woken);
+  xSemaphoreGiveFromISR(wakeSem, &woken);
   if (woken) portYIELD_FROM_ISR();
 }
 
 void arm(const bool touchPinOk) {
   if (!installed) {
-    wakeSem = xSemaphoreCreateBinary();
-    if (esp_intr_alloc(ETS_GPIO_INTR_SOURCE, ESP_INTR_FLAG_LEVEL1, isr, nullptr, &intrHandle) != ESP_OK) {
-      LOG_ERR("PWR", "Idle wake: GPIO interrupt alloc failed");
-    }
-    esp_sleep_enable_gpio_wakeup();
     installed = true;
+    wakeSem = xSemaphoreCreateBinary();
+    // Usually already installed by attachInterrupt() for the touch INT; same flags.
+    const esp_err_t err = gpio_install_isr_service(ARDUINO_ISR_FLAG);
+    usable = wakeSem != nullptr && (err == ESP_OK || err == ESP_ERR_INVALID_STATE);
+    if (!usable) LOG_ERR("PWR", "Idle wake: GPIO ISR service failed");
+    esp_sleep_enable_gpio_wakeup();
   }
-  for (const auto p : kPins) {
-    // A pin already low (button held, INT pending) would wake immediately and
-    // forever; leave it unarmed this tick: the tick still polls it.
-    const bool use = (p != static_cast<gpio_num_t>(T5S3_TOUCH_INT) || touchPinOk) && gpio_get_level(p) == 1;
-    if (use) {
-      gpio_wakeup_enable(p, GPIO_INTR_LOW_LEVEL);
-      gpio_intr_enable(p);
-    } else {
-      gpio_intr_disable(p);
-      gpio_wakeup_disable(p);
+  ticks++;
+  if (!usable) return;
+  xSemaphoreTake(wakeSem, 0);  // drop a wake that fired after the last wait
+  for (size_t i = 0; i < kPinCount; ++i) {
+    const gpio_num_t p = kPins[i];
+    if (i == kTouchIdx && !touchPinOk) continue;
+    // A pin already low (button held, INT pending) would wake at once; leave
+    // it unarmed this tick: the tick still polls it.
+    if (gpio_get_level(p) == 0) {
+      lowSkips[i]++;
+      continue;
     }
+    gpio_intr_disable(p);                                            // no stale handler sees the level type
+    gpio_wakeup_enable(p, GPIO_INTR_LOW_LEVEL);                      // also sets the interrupt type
+    gpio_isr_handler_add(p, onWakePin, reinterpret_cast<void*>(i));  // enables it
+    armedMask |= 1U << i;
   }
-  armed = true;
 }
 
 void disarm() {
-  if (!armed) return;
-  for (const auto p : kPins) {
+  for (size_t i = 0; i < kPinCount; ++i) {
+    if (!(armedMask & (1U << i))) continue;
+    const gpio_num_t p = kPins[i];
     gpio_intr_disable(p);
     gpio_wakeup_disable(p);
+    // The touch INT goes back to its CHANGE edge latch, if HalGPIO set one up.
+    if (i == kTouchIdx && gpio.restoreTouchEdgeIrq()) continue;
+    gpio_isr_handler_remove(p);
+    gpio_set_intr_type(p, GPIO_INTR_DISABLE);
   }
-  armed = false;
+  armedMask = 0;
 }
 
 // Returns true when a wake pin (button / touch) ended the wait early.
 bool wait(const unsigned long ms) {
-  if (wakeSem) return xSemaphoreTake(wakeSem, pdMS_TO_TICKS(ms)) == pdTRUE;
+  if (usable) return xSemaphoreTake(wakeSem, pdMS_TO_TICKS(ms)) == pdTRUE;
   delay(ms);
   return false;
+}
+
+// One line a minute while idle on battery, so the SD log shows the wake
+// pattern (e.g. a stuck-low pin or a wake storm) leading up to a hang.
+void logEveryMinute() {
+  if (millis() - lastReportMs < 60000) return;
+  lastReportMs = millis();
+  if (ticks == 0) return;
+  LOG_INF("PWR", "Idle 1m: %u ticks, wakes boot/key/touch %u/%u/%u, low %u/%u/%u", ticks, wakes[0], wakes[1], wakes[2],
+          lowSkips[0], lowSkips[1], lowSkips[2]);
+  ticks = 0;
+  for (size_t i = 0; i < kPinCount; ++i) {
+    wakes[i] = 0;
+    lowSkips[i] = 0;
+  }
 }
 
 // GPIO interrupt settings survive a software reset (panic, watchdog). A wake
@@ -1685,13 +1707,14 @@ void loop() {
       idleLongTick = sleepOk && static_cast<long>(millis() - fastPollUntil) >= 0;
       if (idleLongTick) {
         IdleWake::arm(!gpio.isTouchAsleep());
-        if (IdleWake::wait(IDLE_TICK_MS)) {
+        const bool byPin = IdleWake::wait(IDLE_TICK_MS);
+        IdleWake::disarm();  // a pin held low must not keep waking later sleeps
+        if (byPin) {
           fastPollUntil = millis() + 1000;
           LOG_DBG("PWR", "Idle wake by input pin");
         }
-      } else {
-        IdleWake::disarm();
       }
+      IdleWake::logEveryMinute();
 #endif
       if (!idleLongTick) {
         // Sleep in short slices and wake the poll as soon as a button contact closes
@@ -1706,9 +1729,6 @@ void loop() {
       }
     } else {
       idleLongTick = false;
-#if FREEINK_DEVICE_LILYGO && IDLE_LIGHT_SLEEP
-      IdleWake::disarm();
-#endif
 #if FREEINK_DEVICE_LILYGO
       if (gpio.isTouchAsleep()) {
         gpio.setTouchSleep(false);

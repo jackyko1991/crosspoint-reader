@@ -106,6 +106,10 @@ class HalGPIO {
   // True once since the last call if the touch controller signalled a report
   // (GT911 INT edge). Lets an idle wait end on a touch as it does on a button.
   bool consumeTouchEdge();
+  // Re-attach that edge latch. Only for IdleWake (main.cpp), which takes the
+  // touch INT's interrupt over during each light-sleep wait. False when no
+  // latch is in use.
+  bool restoreTouchEdgeIrq();
   bool hasTouch() const;
   // Capacitive Home key reported by the touch controller (X4 Pro). The tap
   // event fires on release and excludes a long hold.

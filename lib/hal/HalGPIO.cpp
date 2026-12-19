@@ -97,12 +97,23 @@ namespace {
 // edge arriving between the read and the clear is never lost.
 std::atomic<bool> s_touchEdge{false};
 void IRAM_ATTR onTouchEdge() { s_touchEdge.store(true, std::memory_order_relaxed); }
+bool s_touchEdgeAttached = false;
 }  // namespace
 #endif
 
 bool HalGPIO::consumeTouchEdge() {
 #if CROSSPOINT_TOUCH_EDGE_LATCH
   return s_touchEdge.exchange(false, std::memory_order_relaxed);
+#else
+  return false;
+#endif
+}
+
+bool HalGPIO::restoreTouchEdgeIrq() {
+#if CROSSPOINT_TOUCH_EDGE_LATCH
+  if (!s_touchEdgeAttached) return false;
+  attachInterrupt(digitalPinToInterrupt(BoardConfig::ACTIVE.touch.irq), onTouchEdge, CHANGE);
+  return true;
 #else
   return false;
 #endif
@@ -149,6 +160,7 @@ void HalGPIO::begin() {
 #endif
     if (latch && inputMgr.hasTouch() && BoardConfig::ACTIVE.touch.irq >= 0) {
       attachInterrupt(digitalPinToInterrupt(BoardConfig::ACTIVE.touch.irq), onTouchEdge, CHANGE);
+      s_touchEdgeAttached = true;
     }
   }
 #endif
