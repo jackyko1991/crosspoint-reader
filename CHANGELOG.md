@@ -23,6 +23,10 @@ Based on upstream CrossPoint 2.1.0.
 - Settings > Display > Text Weight (Thin, Regular, Bold) for black-and-white
   text, menus included, and Gray Text Darkness (Soft, Medium, Dark) for how
   dark text edges are on pages with images, on the T5 S3.
+- Developer tools: `scripts/devkit` (`pixi run devkit`) captures serial logs,
+  screenshots (also the gray antialiasing pass), files from the card, page
+  turn timings, a battery drain report and crash dumps. Files, gray
+  screenshots and the battery report need the fork's serial test hooks.
 
 ### Removed
 
@@ -43,6 +47,21 @@ Based on upstream CrossPoint 2.1.0.
   again in Settings > Controls.
 - CJK books that draw dashes with box-drawing lines ("──") show them as em
   dashes when the font lacks them, instead of "�".
+- CJK lines with box-drawing dashes ("──") are laid out with the dashes'
+  real width. Before, a closing bracket after them could be drawn over the
+  next character.
+- Word spaces no longer disappear in Latin text set in a CJK-only SD card
+  font after a CJK book was opened.
+- On the T5 S3, a large CJK page reads its glyph data from the card once
+  instead of twice, so a book's first page shows about a third of a second
+  sooner.
+- On the T5 S3, the reader no longer gets stuck restarting after it freezes
+  while idle on battery. An idle freeze left the wake-up settings of the
+  button and touch pins active through the restart, so every start ended in
+  a watchdog reset; only download mode could recover the device. The cause
+  of the freeze is not known yet, so idle light sleep is off in this release.
+  Its wake-up code is fixed for when it returns: it no longer takes over the
+  touch interrupt, and it logs its wake-ups once a minute.
 - In UI text (book titles, status bar), Latin letters and
   digits that an SD card font lacks come from the built-in UI font.
 - On the T5 S3, menus and popups no longer keep a highlighted row: a row
