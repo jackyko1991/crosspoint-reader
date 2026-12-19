@@ -1180,6 +1180,24 @@ static bool parseSerialNumber(const char* start, const char* end, long& value) {
 }
 #endif
 
+// Binary dumps over USB serial: the CDC TX timeout is 1 ms, so wait for room
+// before each chunk or the host misses bytes.
+static void writeSerialPaced(const uint8_t* data, const uint32_t size) {
+  unsigned long lastProgress = millis();
+  for (uint32_t off = 0; off < size;) {
+    const int room = logSerial.availableForWrite();
+    const size_t written =
+        room > 0 ? logSerial.write(data + off, std::min<uint32_t>(static_cast<uint32_t>(room), size - off)) : 0;
+    if (written > 0) {
+      off += written;
+      lastProgress = millis();
+      continue;
+    }
+    if (millis() - lastProgress > 500) return;  // host gone: give up rather than block the loop
+    delay(1);
+  }
+}
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -1262,9 +1280,25 @@ void loop() {
       if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
-        uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
+        writeSerialPaced(display.getFrameBuffer(), bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+      } else if (cmd == "SCREENSHOT GRAY") {
+        // The black-and-white frame plus the gray planes last sent to the panel:
+        // the page as shown after its antialiasing pass.
+        const uint32_t bufferSize = display.getBufferSize();
+        const uint8_t* lsb = display.capturedGrayPlane(true);
+        const uint8_t* msb = display.capturedGrayPlane(false);
+        if (lsb && msb) {
+          logSerial.printf("GRAYSHOT_START:%u\n", static_cast<unsigned>(bufferSize * 3));
+          writeSerialPaced(display.getFrameBuffer(), bufferSize);
+          writeSerialPaced(lsb, bufferSize);
+          writeSerialPaced(msb, bufferSize);
+          logSerial.printf("GRAYSHOT_END\n");
+        } else {
+          LOG_INF("SHOT", "no gray planes captured");
+        }
+#endif
 #if defined(CROSSPOINT_SERIAL_TEST_HOOKS) && FREEINK_DEVICE_LILYGO
       } else if (cmd.startsWith("OPEN ")) {
         // Test hook: open a book by path, e.g. CMD:OPEN /book/x.epub
@@ -1290,6 +1324,17 @@ void loop() {
           }
         } else {
           LOG_INF("LS", "not a directory");
+        }
+      } else if (cmd.startsWith("CAT ")) {
+        HalFile f = Storage.open(cmd.substring(4).c_str(), O_RDONLY);
+        if (f && !f.isDirectory()) {
+          logSerial.printf("[CAT] begin %lu\n", static_cast<unsigned long>(f.size()));
+          char buf[256];
+          int n;
+          while ((n = f.read(buf, sizeof(buf))) > 0) writeSerialPaced(reinterpret_cast<const uint8_t*>(buf), n);
+          logSerial.println("\n[CAT] end");
+        } else {
+          LOG_INF("CAT", "not a file");
         }
       } else if (cmd == "HOME") {
         activityManager.goHome();

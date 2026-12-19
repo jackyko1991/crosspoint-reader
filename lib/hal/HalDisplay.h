@@ -1,4 +1,9 @@
 #pragma once
+
+// Test hook, T5S3 only (needs PSRAM): keep the gray planes for SCREENSHOT GRAY.
+#if defined(CROSSPOINT_SERIAL_TEST_HOOKS) && defined(CROSSPOINT_T5S3_RENDER)
+#define HAL_DISPLAY_GRAY_CAPTURE
+#endif
 #include <Arduino.h>
 #include <BoardConfig.h>
 #include <EInkDisplay.h>
@@ -102,6 +107,10 @@ class HalDisplay {
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  // Test hook: the gray plane last sent to the panel (nullptr if not captured).
+  const uint8_t* capturedGrayPlane(bool lsb) const;
+#endif
 
   // Lend the framebuffer's ~48 KB STORAGE to a memory-hungry phase (chapter
   // builds) without freeing it: the allocation never moves, so repeated loans

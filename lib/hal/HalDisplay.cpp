@@ -1,5 +1,10 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+#include <HalMemory.h>
+
+#include <cstring>
+#endif
 
 // Global HalDisplay instance
 HalDisplay display;
@@ -54,7 +59,41 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
   }
 }
 
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+// Test hook: copies of the gray planes last sent to the panel, so a screenshot
+// can show the antialiased page. PSRAM only; off when it cannot be allocated.
+namespace {
+HalMemory::PsramBuffer capturedPlanes[2];  // [0] LSB, [1] MSB
+uint32_t capturedSize = 0;
+bool captureFailed = false;
+
+void resetCapturedPlanes(const uint32_t size) {
+  if (captureFailed) return;
+  if (capturedSize != size) {
+    for (auto& plane : capturedPlanes) plane = HalMemory::allocatePsram(size);
+    captureFailed = !capturedPlanes[0] || !capturedPlanes[1];
+    capturedSize = captureFailed ? 0 : size;
+    if (captureFailed) {
+      for (auto& plane : capturedPlanes) plane.reset();
+      return;
+    }
+  }
+  for (auto& plane : capturedPlanes) memset(plane.get(), 0x00, size);  // nothing marked gray
+}
+
+void capturePlaneRows(const bool lsb, const uint8_t* rows, const uint32_t offset, const uint32_t bytes) {
+  uint8_t* plane = capturedPlanes[lsb ? 0 : 1].get();
+  if (plane && offset <= capturedSize && bytes <= capturedSize - offset) memcpy(plane + offset, rows, bytes);
+}
+}  // namespace
+
+const uint8_t* HalDisplay::capturedGrayPlane(const bool lsb) const { return capturedPlanes[lsb ? 0 : 1].get(); }
+#endif
+
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  resetCapturedPlanes(getBufferSize());
+#endif
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -75,6 +114,9 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
 }
 
 void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  resetCapturedPlanes(getBufferSize());
+#endif
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -130,15 +172,29 @@ void HalDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint1
   einkDisplay.preconditionGrayscale(x, y, w, h);
 }
 
-void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) { einkDisplay.copyGrayscaleLsbBuffers(lsbBuffer); }
+void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) {
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  capturePlaneRows(true, lsbBuffer, 0, getBufferSize());
+#endif
+  einkDisplay.copyGrayscaleLsbBuffers(lsbBuffer);
+}
 
-void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) { einkDisplay.copyGrayscaleMsbBuffers(msbBuffer); }
+void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) {
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  capturePlaneRows(false, msbBuffer, 0, getBufferSize());
+#endif
+  einkDisplay.copyGrayscaleMsbBuffers(msbBuffer);
+}
 
 void HalDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) { einkDisplay.cleanupGrayscaleBuffers(bwBuffer); }
 
 void HalDisplay::displayGrayBuffer(bool turnOffScreen) { einkDisplay.displayGrayBuffer(turnOffScreen); }
 
 void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {
+#ifdef HAL_DISPLAY_GRAY_CAPTURE
+  const uint32_t rowBytes = getDisplayWidthBytes();
+  capturePlaneRows(lsbPlane, rows, static_cast<uint32_t>(yStart) * rowBytes, static_cast<uint32_t>(numRows) * rowBytes);
+#endif
   einkDisplay.writeGrayscalePlaneStrip(lsbPlane ? EInkDisplay::GRAY_PLANE_LSB : EInkDisplay::GRAY_PLANE_MSB, rows,
                                        yStart, numRows);
 }
