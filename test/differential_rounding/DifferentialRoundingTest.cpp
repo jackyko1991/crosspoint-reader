@@ -550,6 +550,37 @@ TEST(UiFontFallback, BoxDrawingLineTakesFallbackEmDash) {
   GlyphBitmapSource source;
   EXPECT_EQ(family.getGlyphMetrics(0x2500, scratch, EpdFontFamily::REGULAR, &source), &dash);
   EXPECT_EQ(source.font, &dashData);
+  // Neither font covers U+2500, yet it draws with the dash's advance. Layout measurement
+  // (GfxRenderer::measureVisualText) must use getGlyphMetrics here, not skip the codepoint,
+  // or the drawn token runs into the next one.
+  EXPECT_FALSE(family.hasCodepoint(0x2500));
+  family.setGlyphFallback(&builtin, /*omitMissing=*/true);
+  EXPECT_EQ(family.getGlyphMetrics(0x2500, scratch), nullptr);
+}
+
+TEST(UiFontFallback, SpaceMissingFromPrimaryComesFromFallback) {
+  EpdFontData cjkData = kTestFontData;
+  cjkData.intervals = kIntervals + 1;
+  cjkData.intervalCount = 1;  // Only 'a', like a CJK-only .cpfont without U+0020.
+  EpdFont cjk(&cjkData);
+  const EpdGlyph space{0, 0, 72, 0, 0, 0, 0};
+  const EpdUnicodeInterval spaceInterval{' ', ' ', 0};
+  EpdFontData latinData = kTestFontData;
+  latinData.glyph = &space;
+  latinData.intervals = &spaceInterval;
+  latinData.intervalCount = 1;
+  EpdFont latin(&latinData);
+  EpdFontFamily builtin(10, &latin);
+  EpdFontFamily family(10, &cjk);
+  family.setGlyphFallback(&builtin, /*omitMissing=*/false);
+
+  // The primary font alone has no space (what the SD advance-table path reads), so the
+  // renderer must fall back to the family for the word gap.
+  EpdGlyph scratch;
+  EXPECT_EQ(cjk.getGlyph(' ', scratch), nullptr);
+  const auto gap = family.getGlyph(' ');
+  ASSERT_TRUE(gap.has_value());
+  EXPECT_EQ(gap->advanceX, 72);
 }
 
 TEST(UiFontFallback, MixesGlyphsAndOmitsUnsupportedCharacters) {

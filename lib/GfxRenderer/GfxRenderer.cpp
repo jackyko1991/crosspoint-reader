@@ -51,12 +51,14 @@ uint8_t resolveSdCardStyle(const SdCardFont& font, const EpdFontFamily::Style st
 
 uint16_t getSdCardSpaceAdvance(SdCardFont& font, const EpdFontFamily::Style style) {
   const uint8_t resolvedStyle = resolveSdCardStyle(font, style);
+  const EpdFont* epdFont = font.getEpdFont(resolvedStyle);
+  // Without this, a font lacking a space returns its U+FFFD advance.
+  if (epdFont && !epdFont->hasCodepoint(' ')) return 0;
   const uint16_t advance = font.getAdvance(' ', resolvedStyle);
   if (advance != 0) return advance;
 
   // Zero means uncached (full table, style not prewarmed, or failed
   // preparation): read the glyph, as the per-codepoint slow path does.
-  const EpdFont* epdFont = font.getEpdFont(resolvedStyle);
   EpdGlyph scratch;
   const EpdGlyph* glyph = epdFont ? epdFont->getGlyph(' ', scratch) : nullptr;
   return glyph ? glyph->advanceX : 0;
@@ -2378,9 +2380,10 @@ bool GfxRenderer::copyBufferToRegion(int lx, int ly, int lw, int lh, const uint8
 
 int GfxRenderer::getSpaceWidth(const int fontId, const EpdFontFamily::Style style) const {
   // Advance table fast-path for SD card fonts during layout
+  // A font without a space (CJK-only .cpfont) takes it from its glyph fallback below.
   auto sdIt = sdCardFonts_.find(fontId);
   if (sdIt != sdCardFonts_.end() && sdIt->second->hasAdvanceTable()) {
-    return fp4::toPixel(getSdCardSpaceAdvance(*sdIt->second, style));
+    if (const uint16_t advance = getSdCardSpaceAdvance(*sdIt->second, style)) return fp4::toPixel(advance);
   }
 
   const auto fontIt = fontMap.find(fontId);
@@ -2398,9 +2401,10 @@ int GfxRenderer::getSpaceAdvance(const int fontId, const uint32_t leftCp, const 
   // Advance table fast-path for SD card fonts during layout.
   // Kern data is not loaded during layout (consistent with previous metadataOnly behavior),
   // so we return just the space advance without kerning.
+  // A font without a space (CJK-only .cpfont) takes it from its glyph fallback below.
   auto sdIt = sdCardFonts_.find(fontId);
   if (sdIt != sdCardFonts_.end() && sdIt->second->hasAdvanceTable()) {
-    return fp4::toPixel(getSdCardSpaceAdvance(*sdIt->second, style));
+    if (const uint16_t advance = getSdCardSpaceAdvance(*sdIt->second, style)) return fp4::toPixel(advance);
   }
 
   const auto fontIt = fontMap.find(fontId);
@@ -2484,8 +2488,15 @@ int GfxRenderer::measureVisualText(const int resolvedFontId, const char* text, c
         continue;
       }
       // RTL vowel marks (niqqud/harakat) and combining marks are zero-advance overlays in drawText.
-      if (BidiUtils::isTransparentMark(cp) || utf8IsCombiningMark(cp) ||
-          (font.hasGlyphFallback() && !font.hasCodepoint(cp, style))) {
+      if (BidiUtils::isTransparentMark(cp) || utf8IsCombiningMark(cp)) {
+        continue;
+      }
+      // A codepoint neither font covers is measured as drawText draws it: a look-alike
+      // or the replacement glyph, or nothing when the family omits missing glyphs.
+      EpdGlyph uncoveredScratch;
+      const bool uncovered = font.hasGlyphFallback() && !font.hasCodepoint(cp, style);
+      const EpdGlyph* uncoveredGlyph = uncovered ? font.getGlyphMetrics(cp, uncoveredScratch, style) : nullptr;
+      if (uncovered && !uncoveredGlyph) {
         continue;
       }
       const uint32_t smallCapCp = (style & EpdFontFamily::SMALL_CAPS) ? utf8SmallCapsUpper(cp) : cp;
@@ -2500,6 +2511,8 @@ int GfxRenderer::measureVisualText(const int resolvedFontId, const char* text, c
           const EpdGlyph* glyph = fontMap.find(smallFontId)->second.getGlyphMetrics(cp, scratch, style);
           advFP = glyph ? glyph->advanceX : 0;
         }
+      } else if (uncoveredGlyph && !isSmallCap) {
+        advFP = uncoveredGlyph->advanceX;
       } else {
         advFP = sdIt->second->getAdvance(cp, styleIdx);
         if (advFP == 0 || (syntheticGlyph::isSolid(cp) && !font.hasCodepoint(cp, style))) {
