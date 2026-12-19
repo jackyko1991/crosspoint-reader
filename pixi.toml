@@ -18,6 +18,9 @@ setup = "pio pkg install -e lilygo_t5s3 && ~/.platformio/penv/bin/python -m pip 
 build = "pio run -e lilygo_t5s3"
 flash = "bash scripts/t5s3_flash.sh lilygo_t5s3"
 monitor = "pio device monitor -b 115200"
+# Host debug toolkit (scripts/devkit/README.md). Runs in its own throwaway
+# env so the build env and pixi.lock stay unchanged.
+devkit = "pixi exec --spec python=3.12 --spec pyserial --spec pillow python scripts/devkit/cpdev.py"
 clean = "pio run -e lilygo_t5s3 -t clean"
 build-release = "pio run -e lilygo_t5s3-gh_release"
 # Host unit tests (GoogleTest via test/CMakePresets.json).
