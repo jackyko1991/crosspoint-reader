@@ -146,6 +146,25 @@ struct SharedIntervals {
 constexpr size_t MAX_SHARED_INTERVALS = 16;
 SharedIntervals sharedIntervals[MAX_SHARED_INTERVALS];
 
+// Font arrays come from fiFontMalloc: PSRAM first, then internal RAM. Size
+// them against both, not against ESP.getMaxAllocHeap() (internal only), or a
+// PSRAM board rereads a big CJK page's metadata for nothing.
+uint32_t arrayLargestBlock() {
+#ifdef BOARD_HAS_PSRAM
+  return std::max<uint32_t>(HalMemory::getPsramHeap().largestBlockBytes, ESP.getMaxAllocHeap());
+#else
+  return ESP.getMaxAllocHeap();
+#endif
+}
+
+uint32_t arrayFreeBytes() {
+#ifdef BOARD_HAS_PSRAM
+  return std::max<uint32_t>(HalMemory::getPsramHeap().freeBytes, ESP.getFreeHeap());
+#else
+  return ESP.getFreeHeap();
+#endif
+}
+
 template <typename T, typename CapT>
 bool ensureArrayCapacity(T*& buf, CapT& capacity, const uint32_t needed) {
   if (buf && capacity >= needed) return true;
@@ -1112,7 +1131,7 @@ int SdCardFont::prewarm(TextGetter getter, const void* ctx, uint32_t textCount, 
       }
       const uint32_t perGlyph = bitmapPerGlyph + sizeof(EpdGlyph);
       constexpr uint32_t PREWARM_HEAP_HEADROOM = 16 * 1024;
-      const uint32_t freeHeap = ESP.getFreeHeap();
+      const uint32_t freeHeap = arrayFreeBytes();
       const uint32_t budgetBytes = freeHeap > PREWARM_HEAP_HEADROOM ? freeHeap - PREWARM_HEAP_HEADROOM : 0;
       const uint32_t budgetGlyphs = budgetBytes / (perGlyph > 0 ? perGlyph : 1);
       if (budgetGlyphs < cpBudget) {
@@ -1222,7 +1241,7 @@ int SdCardFont::prewarm(TextGetter getter, const void* ctx, uint32_t textCount, 
       // ample free bytes. Retry with the estimated largest prefix, backing off
       // if variable-size glyphs made that estimate too large.
       const uint32_t perGlyph = styleData(si).measuredBytesPerGlyph > 0 ? styleData(si).measuredBytesPerGlyph : 1;
-      const uint32_t maxAlloc = ESP.getMaxAllocHeap();
+      const uint32_t maxAlloc = arrayLargestBlock();
       const uint32_t arenaBytes = maxAlloc > PREWARM_MAX_ALLOC_RESERVE ? maxAlloc - PREWARM_MAX_ALLOC_RESERVE : 0;
       uint32_t fit = arenaBytes / perGlyph;
       if (fit > cpCount) fit = cpCount;
@@ -1522,7 +1541,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       psramDeleteArray(s.miniBitmap);
       s.miniBitmap = nullptr;
       s.miniBitmapCapacity = 0;
-      if (ESP.getMaxAllocHeap() < totalBitmapSize) {
+      if (arrayLargestBlock() < totalBitmapSize) {
         // Growing metadata can split the old bitmap's free region. Reserve the
         // bitmap before rebuilding that metadata; the reserved capacity makes
         // this a single extra pass, with no recursive growth on the next pass.
@@ -1531,10 +1550,10 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
         bool bitmapReady = ensureArrayCapacity(s.miniBitmap, s.miniBitmapCapacity, totalBitmapSize);
         if (!bitmapReady && hasAdvanceTable()) {
           // Layout advances are rebuildable; release them before falling back to fewer glyphs.
-          const uint32_t largestBefore = ESP.getMaxAllocHeap();
+          const uint32_t largestBefore = arrayLargestBlock();
           clearPersistentCache();
           LOG_DBG("SDCF", "Retrying bitmap after advance-cache release: maxAlloc=%u -> %u", largestBefore,
-                  ESP.getMaxAllocHeap());
+                  arrayLargestBlock());
           bitmapReady = ensureArrayCapacity(s.miniBitmap, s.miniBitmapCapacity, totalBitmapSize);
         }
         if (!bitmapReady) {
