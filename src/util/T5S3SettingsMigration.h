@@ -43,20 +43,17 @@ constexpr uint8_t powerAction(const uint8_t legacy) {
   }
 }
 
-// The home key had no ignore, sleep or page-up action of its own: those went home.
-constexpr HomeButtonAction homeTapAction(const uint8_t legacy) {
-  switch (static_cast<LegacyShortClick>(legacy)) {
-    case LegacyShortClick::PageTurn:
-      return HomeButtonAction::NextPage;
-    case LegacyShortClick::ForceRefresh:
-      return HomeButtonAction::Refresh;
-    case LegacyShortClick::Footnotes:
-      return HomeButtonAction::Footnotes;
-    case LegacyShortClick::FrontLight:
-      return HomeButtonAction::ToggleFrontlight;
-    default:
-      return HomeButtonAction::Home;
-  }
-}
+// Home key layout, applied once per version to every T5S3 settings file:
+// tap switches the frontlight (no double tap, so no tap delay), long press
+// goes Home, and the bottom-edge swipe up opens the reader menu.
+constexpr const char* HOME_KEY_LAYOUT_KEY = "t5s3HomeKeyLayout";
+constexpr uint8_t HOME_KEY_LAYOUT_VERSION = 2;
+constexpr HomeButtonAction HOME_TAP = HomeButtonAction::ToggleFrontlight;
+constexpr HomeButtonAction HOME_DOUBLE_TAP = HomeButtonAction::Ignore;
+constexpr HomeButtonAction HOME_LONG_PRESS = HomeButtonAction::Home;
+// CrossPointSettings::READER_MENU_SWIPE_UP (checked in CrossPointSettings.cpp).
+constexpr uint8_t READER_MENU_SWIPE_UP = 2;
+
+constexpr bool needsHomeKeyLayout(const uint8_t storedVersion) { return storedVersion < HOME_KEY_LAYOUT_VERSION; }
 
 }  // namespace t5s3migration

@@ -516,11 +516,17 @@ void HomeActivity::render(RenderLock&&) {
   // self-insets in drawHeader, so only the cover/menu need it here.
   const Rect content = UITheme::getInstance().getContentArea(renderer);
 
+#if FREEINK_DEVICE_LILYGO
+  const int shownIndex = -1;  // touch: no lasting cursor
+#else
+  const int shownIndex = selectorIndex;
+#endif
+
   renderer.clearScreen();
   if (coverGridUi) {
     const auto drawGrid = [&] {
       renderer.clearScreen();
-      coverGridUi->setSelection(selectorIndex);
+      coverGridUi->setSelection(shownIndex);
       UITheme::getInstance().drawCoverGridHome(*coverGridUi);
       // Front Left/Right walk the tabs, so their hints read Left/Right; the
       // side page buttons (unhinted) walk the covers.
@@ -579,7 +585,7 @@ void HomeActivity::render(RenderLock&&) {
   coverRectH = metrics.homeCoverTileHeight;
 
   GUI.drawRecentBookCover(renderer, Rect{content.x, metrics.homeTopPadding, content.width, metrics.homeCoverTileHeight},
-                          recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
+                          recentBooks, shownIndex, coverRendered, coverBufferStored, bufferRestored,
                           std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
 
   // Build menu items dynamically
@@ -608,7 +614,9 @@ void HomeActivity::render(RenderLock&&) {
            pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
                          metrics.homeMenuTopOffset + metrics.buttonHintsHeight)},
       static_cast<int>(menuItems.size()),
-      metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
+      shownIndex < 0                      ? -1
+      : metrics.homeContinueReadingInMenu ? shownIndex
+                                          : shownIndex - static_cast<int>(recentBooks.size()),
       [&menuItems](int index) { return std::string(menuItems[index]); },
       [&menuIcons](int index) { return menuIcons[index]; });
 

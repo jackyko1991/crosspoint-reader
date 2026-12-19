@@ -31,8 +31,7 @@ class BatteryHistoryActivity final : public Activity {
   static constexpr uint8_t kBootStart = 0x80;  // first sample of a boot (not the first overall)
 
   // Parser state, public so the C-style BatteryLog callback can reach it.
-  void addPoint(uint32_t boot, uint32_t uptimeS, uint16_t mV, int16_t mA, uint16_t remain, uint8_t pct,
-                uint8_t flags);
+  void addPoint(uint32_t boot, uint32_t uptimeS, uint16_t mV, int16_t mA, uint16_t remain, uint8_t pct, uint8_t flags);
 
  private:
   Point* points = nullptr;  // ring buffer of kMaxPoints

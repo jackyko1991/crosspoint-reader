@@ -1,4 +1,8 @@
 #pragma once
+
+#if defined(CROSSPOINT_GRAY8_IMAGES) && !defined(CROSSPOINT_GRAY8)
+#error "CROSSPOINT_GRAY8_IMAGES needs CROSSPOINT_GRAY8"
+#endif
 #include <HalStorage.h>
 
 #include <memory>
@@ -41,6 +45,22 @@ class ImageBlock final : public Block {
   bool serialize(HalFile& file);
   static std::unique_ptr<ImageBlock> deserialize(HalFile& file);
 
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  // True gray image pages: the image decoded once at page size into an 8-bit
+  // .px8 file, drawn in full gray on GRAY8 pages and dithered on the B/W copy.
+  bool canDecodeGray8() const;  // JPEG or PNG
+  bool hasGray8Cache() const;
+  // A failed decode is not retried for a minute. abort, when given, is asked
+  // during the decode; true stops it without counting as a failure.
+  bool decodeGray8(const GfxRenderer& renderer, bool (*abort)() = nullptr) const;
+  bool gray8Failed() const;
+  // While on, render() draws from the .px8 file (or a placeholder) instead
+  // of the upstream 2-bit path. Set by the reader around a true gray page,
+  // on the render path only (not thread-safe).
+  static void setGray8Pages(bool on) { gray8Pages = on; }
+  static void releaseGray8Cache();  // the image kept in PSRAM and failure memo
+#endif
+
  private:
   std::string imagePath;
   std::string srcPath;  // book-internal source href; empty once known-extracted
@@ -49,4 +69,9 @@ class ImageBlock final : public Block {
 
   static void* extractCtx;
   static ExtractFn extractFn;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  static inline bool gray8Pages = false;
+  void extractIfNeeded() const;
+  bool renderGray8(GfxRenderer& renderer, int x, int y) const;
+#endif
 };

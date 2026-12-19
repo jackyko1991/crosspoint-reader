@@ -303,6 +303,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
   int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
   uint8_t textAntiAliasing = 1;
+#ifdef CROSSPOINT_TEXT_LOOK
+  // textLook::Weight and textLook::Darkness, persisted by value: never reorder.
+  uint8_t textWeight = 1;    // Regular
+  uint8_t textDarkness = 1;  // Medium
+#endif
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
   // Short-click behaviour for the T5S3's PCA9535 "IO48" user button. Unused on
@@ -325,9 +330,16 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
   // single-click delay.
   uint8_t doublePwrBtn = defaultDoublePwrBtn();
+#if FREEINK_DEVICE_LILYGO
+  // T5S3 layout, see T5S3SettingsMigration.h.
+  uint8_t homeButtonTapAction = static_cast<uint8_t>(HomeButtonAction::ToggleFrontlight);
+  uint8_t homeButtonDoubleTapAction = static_cast<uint8_t>(HomeButtonAction::Ignore);
+  uint8_t homeButtonLongPressAction = static_cast<uint8_t>(HomeButtonAction::Home);
+#else
   uint8_t homeButtonTapAction = static_cast<uint8_t>(HomeButtonAction::Home);
   uint8_t homeButtonDoubleTapAction = static_cast<uint8_t>(HomeButtonAction::ToggleFrontlight);
   uint8_t homeButtonLongPressAction = static_cast<uint8_t>(HomeButtonAction::ReaderMenu);
+#endif
   // EPUB reading orientation settings
   // 0 = portrait (default), 1 = landscape clockwise, 2 = inverted, 3 = landscape counter-clockwise
   uint8_t orientation = PORTRAIT;
@@ -440,7 +452,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Reader menu open gesture (SHOW_READER_MENU: off / center tap / bottom-edge
   // up-swipe). Only surfaced on home-key boards, where Home is the capacitive
   // key and the bottom edge is free; elsewhere it stays at the Tap default.
+#if FREEINK_DEVICE_LILYGO
+  uint8_t showReaderMenu = READER_MENU_SWIPE_UP;  // the home key is the frontlight there
+#else
   uint8_t showReaderMenu = READER_MENU_TAP;
+#endif
   // Frontlight quick-panel state. Category-less SettingsList entries persist
   // these without adding them to the regular Settings screen.
   uint8_t frontlightBrightness = 60;

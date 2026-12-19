@@ -1,0 +1,3 @@
+add_executable(Gray8PageTest Gray8PageTest.cpp)
+target_link_libraries(Gray8PageTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(Gray8PageTest)

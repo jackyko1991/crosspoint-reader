@@ -432,6 +432,12 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     return;
   }
 
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (gray8Pages) {
+    if (!renderGray8(renderer, x, y)) renderPlaceholder(renderer, x, y);
+    return;
+  }
+#endif
   if (imageFailedThisRender(imagePath)) {
     renderPlaceholder(renderer, x, y);
     return;

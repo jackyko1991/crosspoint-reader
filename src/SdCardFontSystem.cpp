@@ -448,6 +448,9 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
     if (sdFontId != 0) {
       cpfontUiIds_[i] = sdFontId;
       renderer.setFallbackFont(ui.fontId, sdFontId);
+      // A CJK-only family lacks Latin and digits: the UI string is redirected
+      // whole, so those glyphs come back from the built-in UI font.
+      renderer.setGlyphFallbackFont(sdFontId, ui.fontId);
     } else {
       LOG_DBG("SDFS", "No %u pt SD glyphs for UI fallback in %s", ui.pointSize, familyName.c_str());
     }

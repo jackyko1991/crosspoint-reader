@@ -1,7 +1,7 @@
 #include "EpubReaderMenuActivity.h"
 
-#include <BoardConfig.h>
 #include <BlePageTurner.h>
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalFrontlight.h>
 #include <I18n.h>

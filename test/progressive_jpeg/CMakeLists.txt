@@ -1,0 +1,3 @@
+add_executable(ProgressiveJpegTest ProgressiveJpegTest.cpp)
+target_link_libraries(ProgressiveJpegTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(ProgressiveJpegTest)

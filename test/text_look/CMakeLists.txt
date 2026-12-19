@@ -1,0 +1,3 @@
+add_executable(TextLookTest TextLookTest.cpp)
+target_link_libraries(TextLookTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(TextLookTest)

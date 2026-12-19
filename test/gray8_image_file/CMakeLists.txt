@@ -1,0 +1,3 @@
+add_executable(Gray8ImageFileTest Gray8ImageFileTest.cpp)
+target_link_libraries(Gray8ImageFileTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(Gray8ImageFileTest)

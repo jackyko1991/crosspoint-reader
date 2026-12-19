@@ -18,6 +18,9 @@
 #include "LinkNoteTitle.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
+#ifdef CROSSPOINT_GRAY8_IMAGES
+#include "util/ReaderTestHooks.h"
+#endif
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
 
@@ -27,9 +30,30 @@ class EpubReaderActivity final : public ReaderActivity {
   HalMemory::PsramBuffer grayPlanes;
   size_t grayPlaneCapacity = 0;
 #endif
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  // Image page in true gray: one 16-level refresh once its images are decoded.
+  // False = not applicable; the caller continues with the upstream path.
+  bool renderGray8ImagePage(Page& page, int fontId, int marginTop, int marginLeft, readertest::TurnTimer& timer);
+  // Look-ahead: decode a coming page's images while the reader is idle.
+  // False = not done yet (too soon after a turn, or a key was pressed).
+  bool predecodeGray8Images(const Page& page);
+  enum class LookAhead : uint8_t { Busy, Done, Stop };
+  // Look-ahead past the chapter end: lays out the next chapter's first page
+  // (or `page`, if already built) and decodes its images. Busy = call again
+  // on a later idle tick.
+  LookAhead lookAheadNextChapter(int page);
+  unsigned long gray8LookAheadAt = 0;  // no image decodes before this time
+#endif
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Epub::SyncMetadata> vocabularyMetadata;
   std::unique_ptr<Section> section = nullptr;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  // The next chapter while the look-ahead lays out its first pages. Dropping it
+  // saves the build as a partial section file, which opening the chapter
+  // reuses. It holds open cache files: drop it before the cache is deleted.
+  std::unique_ptr<Section> nextChapter;
+  int nextChapterSpine = -1;
+#endif
   int currentSpineIndex = 0;
   int nextPageNumber = 0;
   std::optional<uint16_t> pendingPageJump;

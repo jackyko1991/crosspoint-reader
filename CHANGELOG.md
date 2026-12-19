@@ -9,19 +9,48 @@ upstream release notes.
 
 Based on upstream CrossPoint 2.1.0.
 
+### Added
+
+- On the T5 S3, pages with JPEG or PNG images show in 16 gray levels with
+  one refresh. Images are decoded once with upstream's decoders and saved
+  next to the book cache (`.px8` files). A page with an image that is not
+  decoded yet shows its text and an image frame first.
+- While you read, the reader decodes the images of the next pages, including
+  the first page of the next chapter. Turning to such a page needs no wait.
+- Progressive JPEGs on T5 S3 image pages show in full detail. Upstream shows
+  them from their 1/8-size preview, which the T5 S3 still uses for files it
+  cannot decode in full (for example, CMYK JPEGs).
+- Settings > Display > Text Weight (Thin, Regular, Bold) for black-and-white
+  text, menus included, and Gray Text Darkness (Soft, Medium, Dark) for how
+  dark text edges are on pages with images, on the T5 S3.
+
 ### Removed
 
-- The fork's own rendering features. Rendering, gray mode, glyph fallback, the
-  touch UI, Home, Settings and the frontlight now come from upstream. Removed:
-  "True Gray Rendering", "Quick B/W Preview", "Gray Text Darkness", "Text
-  Weight (B/W)", 8-bit gray images, display calibration, the frontlight popup
-  and the SD font glyph store.
+- The fork's own rendering features. Text rendering, gray mode for text pages,
+  glyph fallback, the touch UI, Home, Settings and the frontlight now come
+  from upstream. Removed: "True Gray Rendering", "Quick B/W Preview", display
+  calibration, the frontlight popup and the SD font glyph store. Text pages use
+  upstream's gray mode, which measured faster than the fork's single 16-level
+  refresh.
 
 ### Changed
 
-- The home key now uses upstream's home button gestures (tap, double tap, long
-  press). The fork's "Short Home Button Click" setting is carried over to the
-  tap action once.
+- The home key now uses upstream's home button gestures. On the T5 S3, a
+  tap switches the frontlight, a long press goes Home, and a swipe up from
+  the bottom edge opens the reader menu (the center tap turns pages). On
+  update, the home key and reader menu gestures are reset once to this
+  layout, replacing the fork's "Short Home Button Click" setting; change them
+  again in Settings > Controls.
+- CJK books that draw dashes with box-drawing lines ("──") show them as em
+  dashes when the font lacks them, instead of "�".
+- In UI text (book titles, status bar), Latin letters and
+  digits that an SD card font lacks come from the built-in UI font.
+- On the T5 S3, menus and popups no longer keep a highlighted row: a row
+  flashes only while you touch it.
+- USB Transfer starts again. After 2.1.0 it failed with "USB mass storage
+  start failed", because it asked for the card after unmounting it. If it
+  still cannot start, the reader takes the card back; before, leaving that
+  screen could crash the reader.
 - Old "Short Power Button Click" settings are converted to the new numbering
   once, keeping the chosen action. The setting is now called "Short BOOT
   Button Click", and its "Page Up" choice is now "Previous Page".

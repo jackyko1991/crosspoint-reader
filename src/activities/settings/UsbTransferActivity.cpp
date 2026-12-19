@@ -54,19 +54,22 @@ void UsbTransferActivity::onEnter() {
   auto touch = [](const char* path) {
     if (!Storage.exists(path)) {
       HalFile f = Storage.open(path, O_WRONLY | O_CREAT);
-      f.close();
+      if (f.isOpen()) f.close();
     }
   };
   touch("/.metadata_never_index");
   touch("/.Trashes");
   Storage.ensureDirectoryExists("/.fseventsd");
   touch("/.fseventsd/no_log");
-  if (!Storage.lendToUsb()) {
+  FsBlockDeviceInterface* const card = Storage.lendToUsb();
+  if (!card) {
     LOG_ERR("USB", "SD card not ready, USB transfer not started");
     state = State::Failed;
-  } else if (!msc.begin(SdMan.rawBlockDevice())) {
+  } else if (!msc.begin(card)) {
     LOG_ERR("USB", "USB mass storage start failed");
-    state = State::Failed;  // the volume is unmounted: Done restarts
+    state = State::Failed;
+    // No host saw the card: take it back, so leaving this screen any way works.
+    if (!Storage.reclaimFromUsb()) LOG_ERR("USB", "SD card remount failed");  // Done restarts
   } else {
     LOG_INF("USB", "SD card shown over USB");
     state = State::Waiting;

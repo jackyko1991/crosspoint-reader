@@ -226,14 +226,30 @@ uint32_t EpdFont::applyLigatures(uint32_t cp, const char*& text) const {
   return cp;
 }
 
+namespace {
+// Look-alike for a codepoint a font may lack: the turned comma uses the
+// quotation mark; CJK books write dashes as box-drawing lines ("──").
+uint32_t lookAlike(const uint32_t cp) {
+  switch (cp) {
+    case 0x02BB:
+      return 0x2018;
+    case 0x2500:
+    case 0x2501:
+      return 0x2014;
+    default:
+      return 0;
+  }
+}
+}  // namespace
+
 const EpdFont* EpdFont::fontForCodepoint(const uint32_t cp, const EpdFont* fallback, const bool omitMissing) const {
   if (!fallback || hasCodepoint(cp)) return this;
   if (fallback != this && fallback->hasCodepoint(cp)) return fallback;
   // Neither has it: a solid block is still synthesized from this font's metrics.
   if (syntheticGlyph::isSolid(cp)) return this;
   if (omitMissing) return nullptr;
-  if (cp == 0x02BB && (hasCodepoint(0x2018) || fallback->hasCodepoint(0x2018))) {
-    return hasCodepoint(0x2018) ? this : fallback;
+  if (const uint32_t alt = lookAlike(cp); alt && (hasCodepoint(alt) || fallback->hasCodepoint(alt))) {
+    return hasCodepoint(alt) ? this : fallback;
   }
   return fallback->hasCodepoint(REPLACEMENT_GLYPH) ? fallback : this;
 }
@@ -271,8 +287,7 @@ const EpdGlyph* EpdFont::getGlyph(const uint32_t cp, EpdGlyph& scratch, uint32_t
     }
   }
 
-  // The turned comma uses the matching quotation-mark shape when absent.
-  if (cp == 0x02BB && hasCodepoint(0x2018)) return getGlyph(0x2018, scratch, index);
+  if (const uint32_t alt = lookAlike(cp); alt && hasCodepoint(alt)) return getGlyph(alt, scratch, index);
 
   if (cp != REPLACEMENT_GLYPH) {
     return getGlyph(REPLACEMENT_GLYPH, scratch, index);

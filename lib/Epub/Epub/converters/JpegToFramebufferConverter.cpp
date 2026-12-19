@@ -68,6 +68,9 @@ bool canBatchPortrait(const JpegContext& ctx, const DirectPixelWriter& pixels) {
   // Larger targets retain the scalar writer's existing 16-bit byte-offset behavior.
   const bool fitsLegacyOffsets = pixels.displayWidthBytes > 0 && pixels.clipRows >= 0 &&
                                  static_cast<uint64_t>(pixels.clipRows) * pixels.displayWidthBytes <= 65536;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (ctx.config->gray8Out) return false;
+#endif
   return ctx.config->useDithering && !ctx.config->preserveAlpha && !pixels.ditherBw && pixels.fb && fitsLegacyOffsets &&
          pixels.phyXStepX == 0 && (pixels.phyYStepX == 1 || pixels.phyYStepX == -1) &&
          (pixels.phyXStepY == 1 || pixels.phyXStepY == -1) && ctx.config->x >= 0 && ctx.config->y >= 0 &&
@@ -203,6 +206,9 @@ constexpr int32_t FP_MASK = FP_ONE - 1;
 int jpegDrawCallback(JPEGDRAW* pDraw) {
   JpegContext* ctx = reinterpret_cast<JpegContext*>(pDraw->pUser);
   if (!ctx || !ctx->config || !ctx->renderer) return 0;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (ctx->config->gray8Abort && ctx->config->gray8Abort()) return 0;
+#endif
 
   ImageToFramebufferDecoder::yieldDuringDecode(ctx->lastYieldMs);
 
@@ -216,6 +222,10 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   if (stride <= 0 || blockH <= 0 || validW <= 0) return 1;
 
   const bool useDithering = ctx->config->useDithering;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  uint8_t* const gray8 = ctx->config->gray8Out;  // 8-bit output instead of the framebuffer
+  const int gray8Width = ctx->config->maxWidth;
+#endif
   bool caching = ctx->caching;
   const int32_t fineScaleFPX = ctx->fineScaleFPX;
   const int32_t invScaleFPX = ctx->invScaleFPX;
@@ -287,6 +297,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
       for (int dstX = dstXStart; dstX < dstXEnd; dstX++) {
         const int outX = cfgX + dstX;
         uint8_t gray = row[dstX - blockX];
+#ifdef CROSSPOINT_GRAY8_IMAGES
+        if (gray8) {
+          gray8[dstY * gray8Width + dstX] = gray;
+          continue;
+        }
+#endif
 #if CROSSPOINT_ACCELERATED_IMAGES
         if (grayRow) {
           grayRow[dstX - dstXStart] = gray;
@@ -357,6 +373,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         int top = ((int)row0[lx0] * fxInv + (int)row0[lx1] * fx) >> FP_SHIFT;
         int bot = ((int)row1[lx0] * fxInv + (int)row1[lx1] * fx) >> FP_SHIFT;
         uint8_t gray = (uint8_t)((top * fyInv + bot * fy) >> FP_SHIFT);
+#ifdef CROSSPOINT_GRAY8_IMAGES
+        if (gray8) {
+          gray8[dstY * gray8Width + dstX] = gray;
+          continue;
+        }
+#endif
 
 #if CROSSPOINT_ACCELERATED_IMAGES
         if (grayRow) {
@@ -386,6 +408,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         int top = ((int)row0[lx0] * fxInv + (int)row0[lx0 + 1] * fx) >> FP_SHIFT;
         int bot = ((int)row1[lx0] * fxInv + (int)row1[lx0 + 1] * fx) >> FP_SHIFT;
         uint8_t gray = (uint8_t)((top * fyInv + bot * fy) >> FP_SHIFT);
+#ifdef CROSSPOINT_GRAY8_IMAGES
+        if (gray8) {
+          gray8[dstY * gray8Width + dstX] = gray;
+          continue;
+        }
+#endif
 
 #if CROSSPOINT_ACCELERATED_IMAGES
         if (grayRow) {
@@ -418,6 +446,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         int top = ((int)row0[lx0] * fxInv + (int)row0[lx1] * fx) >> FP_SHIFT;
         int bot = ((int)row1[lx0] * fxInv + (int)row1[lx1] * fx) >> FP_SHIFT;
         uint8_t gray = (uint8_t)((top * fyInv + bot * fy) >> FP_SHIFT);
+#ifdef CROSSPOINT_GRAY8_IMAGES
+        if (gray8) {
+          gray8[dstY * gray8Width + dstX] = gray;
+          continue;
+        }
+#endif
 
 #if CROSSPOINT_ACCELERATED_IMAGES
         if (grayRow) {
@@ -463,6 +497,12 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
       if (lx < 0) lx = 0;
       if (lx >= validW) lx = validW - 1;
       uint8_t gray = row[lx];
+#ifdef CROSSPOINT_GRAY8_IMAGES
+      if (gray8) {
+        gray8[dstY * gray8Width + dstX] = gray;
+        continue;
+      }
+#endif
 
 #if CROSSPOINT_ACCELERATED_IMAGES
       if (grayRow) {

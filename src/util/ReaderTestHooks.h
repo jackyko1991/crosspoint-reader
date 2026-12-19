@@ -12,6 +12,18 @@ namespace readertest {
 inline bool dumpPageText = false;
 // Spine item to jump to on the reader's next loop (-1 = none).
 inline int pendingSpineJump = -1;
+// millis() when the last CMD:KEY arrived, for page-turn timing.
+inline unsigned long lastKeyMs = 0;
+
+// Logs one "[PT] TURN" timing line per rendered page when it goes out of scope.
+struct TurnTimer {
+  unsigned long start;
+  unsigned long bwShown = 0;
+  bool images = false;
+  TurnTimer();
+  ~TurnTimer();
+  void markBwShown();
+};
 
 // Logs the page's laid-out text ("[PT] L <line>") and any visible word that
 // measures zero width ("[PT] ZERO [word]"), framed by BEGIN/END lines.
@@ -19,6 +31,11 @@ void dumpPage(const GfxRenderer& renderer, const Page& page, int fontId, int spi
 #else
 constexpr bool dumpPageText = false;
 constexpr int pendingSpineJump = -1;
+inline unsigned long lastKeyMs = 0;
+struct TurnTimer {
+  bool images = false;
+  void markBwShown() {}
+};
 inline void dumpPage(const GfxRenderer&, const Page&, int, int, int) {}
 #endif
 }  // namespace readertest

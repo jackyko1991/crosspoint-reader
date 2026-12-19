@@ -19,6 +19,14 @@ HalMemory::HeapStats HalMemory::getPsramHeap() { return readHeapStats(MALLOC_CAP
 
 void HalMemory::PsramDeleter::operator()(uint8_t* buffer) const { heap_caps_free(buffer); }
 
+void* HalMemory::psramMalloc(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+
+void* HalMemory::psramRealloc(void* buffer, size_t bytes) {
+  return heap_caps_realloc(buffer, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+void HalMemory::psramFree(void* buffer) { heap_caps_free(buffer); }
+
 HalMemory::PsramBuffer HalMemory::allocatePsram(size_t bytes) {
   // Capability allocation is required to keep image caches out of internal RAM;
   // the owning handle releases this block through the matching heap API.

@@ -265,7 +265,11 @@ class OptionPopup {
       options[row].label = ownedStrings[index].c_str();
       options[row].action = ACTION_OPTION;
       options[row].value = index;
+#if FREEINK_DEVICE_LILYGO
+      options[row].state = fui::StateNormal;  // touch: no lasting cursor
+#else
       options[row].state = index == selected ? fui::StateFocused : fui::StateNormal;
+#endif
     }
     props.optionCount = static_cast<uint8_t>(visibleCount);
     const int16_t height = fui::optionDialogHeight(target, props, width);

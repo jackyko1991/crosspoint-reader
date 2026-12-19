@@ -22,6 +22,13 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
   tokens.listInset = static_cast<int16_t>(metrics.listInset);
   tokens.listSidePadding = static_cast<int16_t>(metrics.listSidePadding);
   tokens.listSelectionStyle = static_cast<fui::SelectionStyle>(metrics.listSelectionStyle);
+#if FREEINK_DEVICE_LILYGO
+  // Touch picks a row directly: no lasting cursor, only the flash on press.
+  tokens.listRow = fui::defaultListRowStyles();
+  tokens.listRow.selected = tokens.listRow.normal;
+  tokens.listRow.focused = tokens.listRow.normal;
+  tokens.listSelectionStyle = fui::SelectionStyle::InvertFill;
+#endif
   tokens.listScrollWidth = static_cast<int16_t>(metrics.listScrollWidth);
   tokens.listScrollSide = static_cast<uint8_t>(metrics.listScrollSide);
   // No extra scroll-track inset: the bezel is already compensated once at the

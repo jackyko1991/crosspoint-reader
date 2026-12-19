@@ -241,6 +241,10 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 }  // namespace
 
 EpubReaderActivity::~EpubReaderActivity() {
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  nextChapter.reset();
+  ImageBlock::releaseGray8Cache();
+#endif
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
@@ -535,7 +539,20 @@ void EpubReaderActivity::idlePrewarmTick() {
 
   const int step = idlePrewarmOffset + 1;
   const int targetPage = idlePrewarmBackward ? section->currentPage - step : section->currentPage + step;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (static_cast<long>(millis() - gray8LookAheadAt) < 0) return;
+#endif
   if (targetPage < 0 || targetPage >= static_cast<int>(section->pageCount)) {
+#ifdef CROSSPOINT_GRAY8_IMAGES
+    if (targetPage >= 0) {
+      const LookAhead next = lookAheadNextChapter(targetPage - static_cast<int>(section->pageCount));
+      if (next == LookAhead::Busy) return;
+      if (next == LookAhead::Done) {
+        ++idlePrewarmOffset;
+        return;
+      }
+    }
+#endif
     idlePrewarmOffset = maxLookahead;
     return;
   }
@@ -549,6 +566,9 @@ void EpubReaderActivity::idlePrewarmTick() {
       idlePrewarmOffset = maxLookahead;
       return;
     }
+#ifdef CROSSPOINT_GRAY8_IMAGES
+    if (!predecodeGray8Images(*p)) return;
+#endif
     LOG_DBG("ERS", "Idle prewarm: page %d in %lums", targetPage, millis() - t0);
     ++idlePrewarmOffset;
   } else {
@@ -1424,6 +1444,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           uint16_t backupSpine = currentSpineIndex;
           uint16_t backupPage = section->currentPage;
           uint16_t backupPageCount = section->pageCount;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+          nextChapter.reset();
+#endif
           section.reset();
           epub->clearCache();
           epub->setupCacheDir();
@@ -1524,6 +1547,9 @@ bool EpubReaderActivity::launchKOReaderSync() {
     }
     discardOverlayPage();
     ImageBlock::releaseRenderCache();
+#ifdef CROSSPOINT_GRAY8_IMAGES
+    nextChapter.reset();
+#endif
     ImageBlock::setExtractor(nullptr, nullptr);
     section.reset();
     if (auto* fcm = renderer.getFontCacheManager()) {
@@ -1847,6 +1873,9 @@ void EpubReaderActivity::renderBook() {
     idlePrewarmOffset = 0;
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
+#ifdef CROSSPOINT_GRAY8_IMAGES
+    nextChapter.reset();  // saves its partial layout before the chapter opens
+#endif
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     partialRebuildStartFailed = false;
 
@@ -2240,6 +2269,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
                                         const int orientedMarginRight, const int orientedMarginBottom,
                                         const int orientedMarginLeft) {
   const ReaderUtils::ReaderRefreshScope readerRefresh;
+  readertest::TurnTimer turnTimer;
   const auto t0 = millis();
   const int fontId = SETTINGS.getReaderFontId();
   ImageBlock::clearRenderFailures();
@@ -2270,6 +2300,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   } ditherScope{renderer};
   renderer.setDitherImagesInBw(!imageGrayscale);
   const bool pageHasImages = imageGrayscale && page->hasImages();
+  turnTimer.images = pageHasImages;
   // Images keep every gray level on panels that otherwise render the text
   // overlay with fewer.
   struct FullToneScope {
@@ -2280,6 +2311,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (pageHasImages && renderGray8ImagePage(*page, fontId, orientedMarginTop, orientedMarginLeft, turnTimer)) return;
+#endif
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
   const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
   const bool absoluteImageGrayscale =
@@ -2358,6 +2392,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
   const auto tDisplay = millis();
+  turnTimer.markBwShown();
 
   if (tiledGrayscale) {
     constexpr int STRIP_ROWS = 80;

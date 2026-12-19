@@ -142,3 +142,17 @@ TEST(GlyphBitmap, EmptyAndFullyClippedGlyphsDoNotWrite) {
     }
   }
 }
+
+// A B/W level mask chooses which 2-bit samples count as ink (text weight).
+TEST(GlyphBitmap, BwLevelMaskSelectsInkSamples) {
+  const uint8_t ramp[] = {0b11100100};  // black, dark, light, white
+  const auto drawRow = [&](uint8_t levels) {
+    std::vector<uint8_t> fb(STRIDE, 0xff);
+    const glyphBitmap::Target target{fb.data(), PANEL_WIDTH, STRIDE, 0, 1, {0, 0, 1, 0, 0, 1}};
+    glyphBitmap::draw(ramp, 4, 1, true, Plane::BW, true, target, {0, 0, 4, 1}, levels);
+    return fb[0];
+  };
+  EXPECT_EQ(drawRow(glyphBitmap::BW_ALL_INK), 0x1f);  // default: every non-white sample
+  EXPECT_EQ(drawRow(0x0c), 0x3f);                     // black and dark gray
+  EXPECT_EQ(drawRow(0x08), 0x7f);                     // black only
+}

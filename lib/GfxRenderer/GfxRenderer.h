@@ -22,6 +22,14 @@ class TtfEpdFont;
 #include <vector>
 
 #include "Bitmap.h"
+#ifdef CROSSPOINT_TEXT_LOOK
+#include "TextLook.h"
+#endif
+#ifdef CROSSPOINT_GRAY8
+#include <HalMemory.h>
+
+#include "Gray8Page.h"
+#endif
 #include "FontVariantProvider.h"
 
 namespace glyphBitmap {
@@ -34,7 +42,14 @@ enum Color : uint8_t { Clear = 0x00, White = 0x01, LightGray = 0x05, DarkGray = 
 
 class GfxRenderer {
  public:
-  enum RenderMode { BW, GRAYSCALE_LSB, GRAYSCALE_MSB };
+  enum RenderMode {
+    BW,
+    GRAYSCALE_LSB,
+    GRAYSCALE_MSB,
+#ifdef CROSSPOINT_GRAY8
+    GRAY8,  // 8-bit gray page, see beginGray8()
+#endif
+  };
   enum class DitherMode { Replace, PreserveInk };
 
   // Logical screen orientation from the perspective of callers
@@ -50,6 +65,18 @@ class GfxRenderer {
 
   HalDisplay& display;
   RenderMode renderMode;
+#ifdef CROSSPOINT_TEXT_LOOK
+  uint8_t bwGlyphLevels_ = textLook::bwLevels(textLook::Weight::Regular);
+#endif
+#ifdef CROSSPOINT_GRAY8
+  HalMemory::PsramBuffer gray8Buffer_;
+  Gray8Page gray8_;
+  uint8_t gray8Levels_[4] = {0, 85, 170, 255};  // glyph ink strength -> gray
+  void toPhysical(int x, int y, int* phyX, int* phyY) const;
+  void setGray8Logical(int x, int y, uint8_t level) const;
+  bool drawBitmapGray8(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX, float cropY,
+                       bool whiteAsTransparent) const;
+#endif
   mutable bool absoluteGrayPlanes = false;
   bool ditherImagesInBw = false;
   Orientation orientation;
@@ -464,6 +491,22 @@ class GfxRenderer {
   void displayGrayBuffer() const;
   // Active input encoding, used when drawing monochrome overlays into planes.
   bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
+#ifdef CROSSPOINT_TEXT_LOOK
+  // Which anti-aliased glyph samples a B/W pass paints black.
+  void setTextWeight(textLook::Weight weight) { bwGlyphLevels_ = textLook::bwLevels(weight); }
+#endif
+#ifdef CROSSPOINT_GRAY8
+  // True 8-bit gray page for panels with a multi-level waveform. Draw the page
+  // again between beginGray8() and displayGray8Buffer(): glyph edges use the
+  // given dark/light grays, bitmaps keep their full range.
+  bool supportsGray8() const;
+  // Allocates the page (PSRAM, kept for reuse), clears it white, enters GRAY8.
+  bool beginGray8(uint8_t darkGray, uint8_t lightGray);
+  // Pushes the page with the multi-level waveform and returns to BW mode.
+  bool displayGray8Buffer();
+  // GRAY8 mode only: count gray pixels (0 black .. 255 white) from (x, y) rightwards.
+  void drawGray8Row(int x, int y, const uint8_t* gray, int count) const;
+#endif
   // B/W pass: draw 2-bit image pixels as a 2x2 ordered dither instead of
   // "any ink is black". Only for pages that get no image grayscale pass,
   // because overlay gray planes expect every gray pixel black in the base.

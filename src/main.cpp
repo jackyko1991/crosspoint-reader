@@ -26,6 +26,7 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <SPI.h>
+#include <TextLook.h>
 #include <TrustedTime.h>
 #include <VectorFontSupport.h>
 #include <WiFi.h>
@@ -1195,6 +1196,9 @@ void loop() {
   }
 
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+#ifdef CROSSPOINT_TEXT_LOOK
+  renderer.setTextWeight(static_cast<textLook::Weight>(SETTINGS.textWeight));
+#endif
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
   if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
@@ -1243,7 +1247,7 @@ void loop() {
           for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
             char name[256];
             f.getName(name, sizeof(name));
-            LOG_INF("LS", "%s%s", name, f.isDirectory() ? "/" : "");
+            LOG_INF("LS", "%s%s %lu", name, f.isDirectory() ? "/" : "", static_cast<unsigned long>(f.size()));
           }
         } else {
           LOG_INF("LS", "not a directory");
@@ -1278,6 +1282,35 @@ void loop() {
         battery.configureGaugeCapacity(static_cast<uint16_t>(cmd.substring(9).toInt()));
         battery.logDiagnostics();
 #endif
+#if defined(CROSSPOINT_SERIAL_TEST_HOOKS) && defined(CROSSPOINT_GRAY8)
+      } else if (cmd == "GRAY8") {
+        // Test page for the 8-bit gray path: the same drawing in B/W, then as
+        // a gray page pushed with the multi-level waveform.
+        RenderLock lock;
+        const auto draw = [] {
+          renderer.clearScreen();
+          const int w = renderer.getScreenWidth();
+          renderer.drawText(UI_12_FONT_ID, 20, 60, "GRAY8 test: anti-aliased text edges");
+          renderer.fillRect(20, 100, w / 4, 80, true);
+          renderer.fillRectDither(20 + w / 4, 100, w / 4, 80, Color::DarkGray);
+          renderer.fillRectDither(20 + w / 2, 100, w / 4, 80, Color::LightGray);
+          renderer.fillRect(20, 220, w - 40, 60, true);
+          renderer.drawText(UI_12_FONT_ID, 40, 260, "White text on black", false);
+        };
+        draw();
+        renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+#ifdef CROSSPOINT_TEXT_LOOK
+        const auto edges = textLook::grayLevels(static_cast<textLook::Darkness>(SETTINGS.textDarkness));
+#else
+        const auto edges = textLook::grayLevels(textLook::Darkness::Medium);
+#endif
+        if (renderer.beginGray8(edges.dark, edges.light)) {
+          draw();
+          LOG_INF("GRAY8", "push %s", renderer.displayGray8Buffer() ? "ok" : "failed");
+        } else {
+          LOG_ERR("GRAY8", "not supported or out of memory");
+        }
+#endif
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
       } else if (cmd.startsWith("KEY ")) {
         // CMD:KEY CONFIRM|BACK|HOME|NEXT|PREV: one click, as from a page turner.
@@ -1290,6 +1323,7 @@ void loop() {
                                     : key == "NEXT"  ? RemoteButton::Next
                                     : key == "PREV"  ? RemoteButton::Previous
                                                      : RemoteButton::None;
+        readertest::lastKeyMs = millis();
         const bool accepted = mappedInputManager.injectRemoteClick(button);
         remoteActed |= accepted;
         logSerial.print(accepted ? "KEY_OK\n" : "KEY_ERR\n");

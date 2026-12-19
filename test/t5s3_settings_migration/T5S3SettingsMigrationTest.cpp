@@ -38,19 +38,17 @@ TEST(T5S3SettingsMigration, PowerKeyOutOfRangeIsIgnore) {
   EXPECT_EQ(m::powerAction(255), m::power::IGNORE);
 }
 
-TEST(T5S3SettingsMigration, HomeKeyMapsToNearestHomeAction) {
-  // The home key had no "ignore", "sleep" or "page up" of its own: those fell
-  // back to going home, which is also the new default.
-  EXPECT_EQ(m::homeTapAction(v(L::Ignore)), HomeButtonAction::Home);
-  EXPECT_EQ(m::homeTapAction(v(L::Sleep)), HomeButtonAction::Home);
-  EXPECT_EQ(m::homeTapAction(v(L::PageUp)), HomeButtonAction::Home);
-  EXPECT_EQ(m::homeTapAction(v(L::PageTurn)), HomeButtonAction::NextPage);
-  EXPECT_EQ(m::homeTapAction(v(L::ForceRefresh)), HomeButtonAction::Refresh);
-  EXPECT_EQ(m::homeTapAction(v(L::Footnotes)), HomeButtonAction::Footnotes);
-  EXPECT_EQ(m::homeTapAction(v(L::FrontLight)), HomeButtonAction::ToggleFrontlight);
+TEST(T5S3SettingsMigration, HomeKeyLayout) {
+  // Tap switches the light at once (no double-tap wait), long press goes Home,
+  // and the bottom-edge swipe up opens the reader menu.
+  EXPECT_EQ(m::HOME_TAP, HomeButtonAction::ToggleFrontlight);
+  EXPECT_EQ(m::HOME_DOUBLE_TAP, HomeButtonAction::Ignore);
+  EXPECT_EQ(m::HOME_LONG_PRESS, HomeButtonAction::Home);
+  EXPECT_EQ(m::READER_MENU_SWIPE_UP, 2);
 }
 
-TEST(T5S3SettingsMigration, HomeKeyOutOfRangeIsHome) {
-  EXPECT_EQ(m::homeTapAction(v(L::Count)), HomeButtonAction::Home);
-  EXPECT_EQ(m::homeTapAction(200), HomeButtonAction::Home);
+TEST(T5S3SettingsMigration, HomeKeyLayoutAppliedOncePerVersion) {
+  EXPECT_TRUE(m::needsHomeKeyLayout(0));  // key absent
+  EXPECT_TRUE(m::needsHomeKeyLayout(1));  // first layout (tap = reader menu)
+  EXPECT_FALSE(m::needsHomeKeyLayout(m::HOME_KEY_LAYOUT_VERSION));
 }

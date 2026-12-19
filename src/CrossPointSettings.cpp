@@ -30,6 +30,7 @@ static_assert(t5s3m::power::IGNORE == CrossPointSettings::IGNORE && t5s3m::power
               t5s3m::power::FOOTNOTES == CrossPointSettings::FOOTNOTES &&
               t5s3m::power::FRONTLIGHT == CrossPointSettings::PWR_FRONTLIGHT &&
               t5s3m::power::PAGE_UP == CrossPointSettings::PAGE_UP);
+static_assert(t5s3m::READER_MENU_SWIPE_UP == CrossPointSettings::READER_MENU_SWIPE_UP);
 static_assert(static_cast<uint8_t>(t5s3m::LegacyShortClick::Count) == CrossPointSettings::EXTRA_BTN_COUNT &&
               static_cast<uint8_t>(t5s3m::LegacyShortClick::PageUp) == CrossPointSettings::EXTRA_PAGE_UP &&
               static_cast<uint8_t>(t5s3m::LegacyShortClick::PageTurn) == CrossPointSettings::EXTRA_PAGE_TURN &&
@@ -135,6 +136,9 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["longPressMenuFunction"] = longPressMenuFunction;
   doc["shortPwrBtn"] = shortPwrBtn;
   doc["doublePwrBtn"] = doublePwrBtn;
+#if FREEINK_DEVICE_LILYGO
+  doc[t5s3migration::HOME_KEY_LAYOUT_KEY] = t5s3migration::HOME_KEY_LAYOUT_VERSION;
+#endif
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
   // Stored as ISO code string ("EN", "DE", ...) for stability across enum reorders.
@@ -299,8 +303,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     shortPwrBtn = t5s3migration::powerAction(doc["shortPwrBtn"] | (uint8_t)IGNORE);
     needsResave = true;
   }
-  if (doc["homeButtonTapAction"].isNull() && !doc["shortHomeBtn"].isNull()) {
-    homeButtonTapAction = static_cast<uint8_t>(t5s3migration::homeTapAction(doc["shortHomeBtn"] | (uint8_t)0));
+  if (t5s3migration::needsHomeKeyLayout(doc[t5s3migration::HOME_KEY_LAYOUT_KEY] | (uint8_t)0)) {
+    homeButtonTapAction = static_cast<uint8_t>(t5s3migration::HOME_TAP);
+    homeButtonDoubleTapAction = static_cast<uint8_t>(t5s3migration::HOME_DOUBLE_TAP);
+    homeButtonLongPressAction = static_cast<uint8_t>(t5s3migration::HOME_LONG_PRESS);
+    showReaderMenu = t5s3migration::READER_MENU_SWIPE_UP;
     needsResave = true;
   }
 #endif

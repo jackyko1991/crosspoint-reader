@@ -8,6 +8,9 @@
 // on GfxRenderer so it can be unit-tested on the host.
 namespace glyphBitmap {
 
+// B/W level mask that paints every non-white 2-bit sample.
+constexpr uint8_t BW_ALL_INK = 0x0e;
+
 // Framebuffer plane a glyph is painted into.
 enum class Plane : uint8_t { BW, GrayLSB, GrayMSB };
 
@@ -85,20 +88,20 @@ __attribute__((always_inline)) inline void paint(uint8_t* buffer, int destinatio
 // bitmap: rows are contiguous, MSB first, 1 or 2 bits per pixel; widths need
 //   not be byte-aligned. 2bpp values are 0=white, 1=light gray, 2=dark gray,
 //   3=black. 1bpp value 1 is ink.
-// plane: which 2bpp values are painted. BW paints every non-white value and
-//   honours state (true clears the bit, i.e. black). The gray planes only ever
-//   set bits, because there 0 means leave alone and 1 means update: MSB paints
-//   both grays, LSB paints dark gray only. 1bpp glyphs paint ink with state on
-//   every plane.
+// plane: which 2bpp values are painted. BW paints the values in bwLevels
+//   (default: every non-white value) and honours state (true clears the bit,
+//   i.e. black). The gray planes only ever set bits, because there 0 means
+//   leave alone and 1 means update: MSB paints both grays, LSB paints dark
+//   gray only. 1bpp glyphs paint ink with state on every plane.
 // Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
 template <bool paired>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                     const Target& target, Clip clip, uint8_t* secondBuffer) {
+                     const Target& target, Clip clip, uint8_t* secondBuffer, uint8_t bwLevels = BW_ALL_INK) {
   // Bit n of levels set means source value n is painted.
   uint8_t levels = 0x02;
   bool clearBits = state;
   if (twoBit) {
-    levels = plane == Plane::BW ? 0x0e : plane == Plane::GrayMSB ? 0x06 : 0x04;
+    levels = plane == Plane::BW ? bwLevels : plane == Plane::GrayMSB ? 0x06 : 0x04;
     if (plane != Plane::BW) clearBits = false;
   }
 
@@ -162,8 +165,8 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
 }
 
 inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                 const Target& target, Clip clip) {
-  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr);
+                 const Target& target, Clip clip, uint8_t bwLevels = BW_ALL_INK) {
+  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, bwLevels);
 }
 
 // Identical geometry and clipping for both planes; decode each source pixel once.

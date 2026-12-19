@@ -80,6 +80,9 @@ struct PngContext {
 
 #if CROSSPOINT_ACCELERATED_IMAGES
 bool canBatchPortrait(const PngContext& ctx, const DirectPixelWriter& pixels) {
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (ctx.config->gray8Out) return false;
+#endif
   return ctx.config->useDithering && !ctx.config->preserveAlpha && !pixels.ditherBw && pixels.fb &&
          pixels.phyXStepX == 0 && (pixels.phyYStepX == 1 || pixels.phyYStepX == -1) &&
          (pixels.phyXStepY == 1 || pixels.phyXStepY == -1) && ctx.config->x >= 0 && ctx.config->y >= 0 &&
@@ -393,6 +396,9 @@ void convertLineToGray(const uint8_t* pPixels, uint8_t* grayLine, int width, int
 int pngDrawCallback(PNGDRAW* pDraw) {
   PngContext* ctx = reinterpret_cast<PngContext*>(pDraw->pUser);
   if (!ctx || !ctx->config || !ctx->renderer || !ctx->grayLineBuffer) return 0;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  if (ctx->config->gray8Abort && ctx->config->gray8Abort()) return 0;
+#endif
 
   ImageToFramebufferDecoder::yieldDuringDecode(ctx->lastYieldMs);
 
@@ -425,6 +431,10 @@ int pngDrawCallback(PNGDRAW* pDraw) {
   int outXBase = ctx->config->x;
   int screenWidth = ctx->screenWidth;
   bool useDithering = ctx->config->useDithering;
+#ifdef CROSSPOINT_GRAY8_IMAGES
+  uint8_t* const gray8 = ctx->config->gray8Out;  // 8-bit output instead of the framebuffer
+  const int gray8Width = ctx->config->maxWidth;
+#endif
 
   // Pre-compute orientation and render-mode state once per callback.
   DirectPixelWriter pw;
@@ -491,7 +501,13 @@ int pngDrawCallback(PNGDRAW* pDraw) {
       int outX = outXBase + dstX;
       if (outX < screenWidth) {
         const uint8_t alpha = ctx->alphaLineBuffer ? ctx->alphaLineBuffer[srcX] : 255;
-        if (alpha >= 8 && alpha > alphaThreshold4x4(outX, outY)) {
+#ifdef CROSSPOINT_GRAY8_IMAGES
+        if (gray8) {
+          // Composite over white.
+          gray8[dstY * gray8Width + dstX] = static_cast<uint8_t>(255 - (255 - ctx->grayLineBuffer[srcX]) * alpha / 255);
+        } else
+#endif
+            if (alpha >= 8 && alpha > alphaThreshold4x4(outX, outY)) {
           uint8_t gray = ctx->grayLineBuffer[srcX];
 
           uint8_t ditheredGray;

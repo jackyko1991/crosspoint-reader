@@ -66,6 +66,13 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // applies it to every activity), so it lives in the Display category.
   emit(SettingInfo::Toggle(StrId::STR_NIGHT_MODE, &CrossPointSettings::screenInverted, "screenInverted",
                            StrId::STR_CAT_DISPLAY));
+#ifdef CROSSPOINT_TEXT_LOOK
+  emit(SettingInfo::Enum(StrId::STR_TEXT_WEIGHT, &CrossPointSettings::textWeight,
+                         {StrId::STR_THIN, StrId::STR_REGULAR, StrId::STR_BOLD}, "textWeight", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,
+                         {StrId::STR_SOFT, StrId::STR_MEDIUM, StrId::STR_DARK}, "textDarkness",
+                         StrId::STR_CAT_DISPLAY));
+#endif
 
   // --- Reader ---
   // Built-in font-family entry. Replaced per-call with a registry-aware

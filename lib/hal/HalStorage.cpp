@@ -126,16 +126,29 @@ UsbDriveState HalStorage::usbDriveState() const {
   if (lent) return {};                        \
   return SDCard.method(__VA_ARGS__);
 
-bool HalStorage::lendToUsb() {
+bool HalStorage::reclaimFromUsb() {
 #if FREEINK_CAP_USB_MSC
-  StorageLock lock;  // waits for any storage call in flight to finish
-  if (lent) return false;
-  // Flush and detach the volume; the block device stays up for the USB host.
-  if (!SDCard.detachFilesystemForRawAccess()) return false;
-  lent = true;
+  StorageLock lock;
+  if (!lent) return true;
+  if (!SDCard.begin()) return false;
+  lent = false;
   return true;
 #else
-  return false;
+  return true;
+#endif
+}
+
+FsBlockDeviceInterface* HalStorage::lendToUsb() {
+#if FREEINK_CAP_USB_MSC
+  StorageLock lock;  // waits for any storage call in flight to finish
+  if (lent) return nullptr;
+  // Flush and detach the volume; the block device stays up for the USB host.
+  // Keep the returned device: rawBlockDevice() is nullptr once unmounted.
+  FsBlockDeviceInterface* const dev = SDCard.detachFilesystemForRawAccess();
+  if (dev) lent = true;
+  return dev;
+#else
+  return nullptr;
 #endif
 }
 

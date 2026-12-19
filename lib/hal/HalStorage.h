@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+class FsBlockDeviceInterface;
+
 class HalFile;
 
 enum class UsbDriveState : uint8_t {
@@ -72,11 +74,14 @@ class HalStorage {
 
   // USB drive mode: hand the card to a USB host. While lent, every storage
   // call fails without touching the card (ready() is false), because app
-  // writes under a host's feet corrupt the FAT. There is no way back: the
-  // volume is unmounted, and the app restarts to mount the card fresh.
+  // writes under a host's feet corrupt the FAT. Once a host has seen the
+  // card there is no way back: the app restarts to mount it fresh.
   // True when the card is mounted and not lent to a USB host.
   bool ready() const;
-  bool lendToUsb();
+  // Returns the card's block device for the USB host, or nullptr.
+  FsBlockDeviceInterface* lendToUsb();
+  // Mounts the card again when the USB start failed and no host saw it.
+  bool reclaimFromUsb();
   bool isLent() const { return lent; }
 
   static HalStorage& getInstance() { return instance; }

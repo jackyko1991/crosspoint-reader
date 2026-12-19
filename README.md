@@ -37,6 +37,15 @@ What the T5 S3 build adds:
   seconds to shut down; the reader asks first, and refuses while USB power is
   connected. The BOOT button (Settings > Controls > Power button > Short BOOT
   Button Click) can also go to the previous page.
+- **Home key and reader menu.** Tap the home key to switch the frontlight;
+  hold it to go Home. Swipe up from the bottom edge to open the reader menu.
+  Change these in Settings > Controls (Home Button Gestures, Show Reader
+  Menu).
+- **Gray images.** Pages with JPEG or PNG images show in 16 gray levels
+  with one refresh. The reader decodes the images of the next pages while you
+  read, so most image pages turn without a wait.
+- **Text look.** Settings > Display > Text Weight (black-and-white text and
+  menus) and Gray Text Darkness (text edges on pages with images).
 - Settings from older versions of this fork are carried over.
 
 Build and flash with [pixi](https://pixi.sh):

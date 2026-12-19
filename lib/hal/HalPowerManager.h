@@ -11,7 +11,6 @@
 #endif
 
 #include <atomic>
-
 #include <cassert>
 
 #include "HalGPIO.h"

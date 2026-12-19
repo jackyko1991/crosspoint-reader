@@ -514,6 +514,44 @@ TEST(EpdFont, MissingTurnedCommaUsesQuoteAndNativeGlyphWins) {
   EXPECT_EQ(font.getGlyph(0x02BB, scratch), &glyphs[0]);
 }
 
+TEST(EpdFont, MissingBoxDrawingLineUsesEmDash) {
+  // CJK books write a dash as "──" (U+2500); few fonts have it.
+  EpdGlyph scratch;
+  const EpdGlyph glyphs[] = {{3, 5, 64, 0, 8, 1, 0}, {4, 6, 80, 0, 9, 1, 1}};
+  const EpdUnicodeInterval intervals[] = {{0x2014, 0x2014, 0}, {0x2500, 0x2500, 1}};
+  EpdFontData data{};
+  data.glyph = glyphs;
+  data.intervals = intervals;
+  data.intervalCount = 1;
+  const EpdFont font(&data);
+  EXPECT_EQ(font.getGlyph(0x2500, scratch), &glyphs[0]);
+  EXPECT_EQ(font.getGlyph(0x2501, scratch), &glyphs[0]);
+  data.intervalCount = 2;
+  EXPECT_EQ(font.getGlyph(0x2500, scratch), &glyphs[1]);
+}
+
+TEST(UiFontFallback, BoxDrawingLineTakesFallbackEmDash) {
+  EpdFontData customData = kTestFontData;
+  customData.intervals = kIntervals + 1;
+  customData.intervalCount = 1;  // Only 'a': no U+2500, no U+2014.
+  EpdFont custom(&customData);
+  const EpdGlyph dash{4, 6, 80, 0, 9, 1, 0};
+  const EpdUnicodeInterval dashInterval{0x2014, 0x2014, 0};
+  EpdFontData dashData = kTestFontData;
+  dashData.glyph = &dash;
+  dashData.intervals = &dashInterval;
+  dashData.intervalCount = 1;
+  EpdFont dashFont(&dashData);
+  EpdFontFamily builtin(10, &dashFont);
+  EpdFontFamily family(10, &custom);
+  family.setGlyphFallback(&builtin, /*omitMissing=*/false);
+
+  EpdGlyph scratch;
+  GlyphBitmapSource source;
+  EXPECT_EQ(family.getGlyphMetrics(0x2500, scratch, EpdFontFamily::REGULAR, &source), &dash);
+  EXPECT_EQ(source.font, &dashData);
+}
+
 TEST(UiFontFallback, MixesGlyphsAndOmitsUnsupportedCharacters) {
   EpdFontData customData = kTestFontData;
   customData.intervals = kIntervals + 1;

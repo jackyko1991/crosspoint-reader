@@ -97,9 +97,9 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
 #else
   constexpr bool powerPageUp = false, io48PageUp = false, io48Turn = false;
 #endif
-  const bool prev = tiltPrev || powerPageUp || io48PageUp ||
-                    (pageButtonTriggered(MappedInputManager::Button::PageBack) ||
-                     pageButtonTriggered(frontButtons.previous));
+  const bool prev =
+      tiltPrev || powerPageUp || io48PageUp ||
+      (pageButtonTriggered(MappedInputManager::Button::PageBack) || pageButtonTriggered(frontButtons.previous));
   const bool powerTurn =
       SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && input.wasPowerSingleClick();
   const bool next = input.homeButtonAction() == HomeButtonAction::NextPage || tiltNext ||

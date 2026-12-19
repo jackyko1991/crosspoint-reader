@@ -47,7 +47,8 @@ void formatDuration(char* buf, size_t len, uint32_t seconds) {
     snprintf(buf, len, "%lud %luh", static_cast<unsigned long>(minutes / 1440),
              static_cast<unsigned long>((minutes % 1440) / 60));
   } else {
-    snprintf(buf, len, "%luh %02lum", static_cast<unsigned long>(minutes / 60), static_cast<unsigned long>(minutes % 60));
+    snprintf(buf, len, "%luh %02lum", static_cast<unsigned long>(minutes / 60),
+             static_cast<unsigned long>(minutes % 60));
   }
 }
 
@@ -202,8 +203,8 @@ void BatteryHistoryActivity::onEnter() {
   loadCsvTail();
   BatteryLog::forEachUnsaved(
       [](const BatteryLog::Sample& s, void* ctx) {
-        static_cast<BatteryHistoryActivity*>(ctx)->addPoint(BatteryLog::bootId(), s.uptimeS, s.millivolts,
-                                                            s.currentMa, s.remainingMah, s.percent, s.flags);
+        static_cast<BatteryHistoryActivity*>(ctx)->addPoint(BatteryLog::bootId(), s.uptimeS, s.millivolts, s.currentMa,
+                                                            s.remainingMah, s.percent, s.flags);
       },
       this);
   loadSleepCsv();
@@ -439,8 +440,7 @@ void BatteryHistoryActivity::render(RenderLock&&) {
   // On-screen exit button (the T5S3 has no front buttons).
   renderer.drawRect(l.exitBtn.x, l.exitBtn.y, l.exitBtn.width, l.exitBtn.height, 2, true);
   UITheme::drawCenteredText(renderer, l.exitBtn, UI_12_FONT_ID,
-                            l.exitBtn.y + (l.exitBtn.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
-                            tr(STR_EXIT));
+                            l.exitBtn.y + (l.exitBtn.height - renderer.getLineHeight(UI_12_FONT_ID)) / 2, tr(STR_EXIT));
 
   renderer.displayBuffer();
 }
