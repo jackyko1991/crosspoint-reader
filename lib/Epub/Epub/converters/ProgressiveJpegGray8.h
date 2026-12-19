@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
 #include <cstdint>
 #include <string>
 

@@ -80,7 +80,7 @@ struct PngContext {
 
 #if CROSSPOINT_ACCELERATED_IMAGES
 bool canBatchPortrait(const PngContext& ctx, const DirectPixelWriter& pixels) {
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   if (ctx.config->gray8Out) return false;
 #endif
   return ctx.config->useDithering && !ctx.config->preserveAlpha && !pixels.ditherBw && pixels.fb &&
@@ -396,7 +396,7 @@ void convertLineToGray(const uint8_t* pPixels, uint8_t* grayLine, int width, int
 int pngDrawCallback(PNGDRAW* pDraw) {
   PngContext* ctx = reinterpret_cast<PngContext*>(pDraw->pUser);
   if (!ctx || !ctx->config || !ctx->renderer || !ctx->grayLineBuffer) return 0;
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   if (ctx->config->gray8Abort && ctx->config->gray8Abort()) return 0;
 #endif
 
@@ -431,7 +431,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
   int outXBase = ctx->config->x;
   int screenWidth = ctx->screenWidth;
   bool useDithering = ctx->config->useDithering;
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   uint8_t* const gray8 = ctx->config->gray8Out;  // 8-bit output instead of the framebuffer
   const int gray8Width = ctx->config->maxWidth;
 #endif
@@ -501,7 +501,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
       int outX = outXBase + dstX;
       if (outX < screenWidth) {
         const uint8_t alpha = ctx->alphaLineBuffer ? ctx->alphaLineBuffer[srcX] : 255;
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
         if (gray8) {
           // Composite over white.
           gray8[dstY * gray8Width + dstX] = static_cast<uint8_t>(255 - (255 - ctx->grayLineBuffer[srcX]) * alpha / 255);

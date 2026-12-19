@@ -1213,7 +1213,7 @@ void loop() {
   }
 
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   renderer.setTextWeight(static_cast<textLook::Weight>(SETTINGS.textWeight));
 #endif
 
@@ -1299,7 +1299,7 @@ void loop() {
         battery.configureGaugeCapacity(static_cast<uint16_t>(cmd.substring(9).toInt()));
         battery.logDiagnostics();
 #endif
-#if defined(CROSSPOINT_SERIAL_TEST_HOOKS) && defined(CROSSPOINT_GRAY8)
+#if defined(CROSSPOINT_SERIAL_TEST_HOOKS) && defined(CROSSPOINT_T5S3_RENDER)
       } else if (cmd == "GRAY8") {
         // Test page for the 8-bit gray path: the same drawing in B/W, then as
         // a gray page pushed with the multi-level waveform.
@@ -1316,11 +1316,7 @@ void loop() {
         };
         draw();
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-#ifdef CROSSPOINT_TEXT_LOOK
         const auto edges = textLook::grayLevels(static_cast<textLook::Darkness>(SETTINGS.textDarkness));
-#else
-        const auto edges = textLook::grayLevels(textLook::Darkness::Medium);
-#endif
         if (renderer.beginGray8(edges.dark, edges.light)) {
           draw();
           LOG_INF("GRAY8", "push %s", renderer.displayGray8Buffer() ? "ok" : "failed");

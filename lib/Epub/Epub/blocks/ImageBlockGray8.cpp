@@ -1,7 +1,7 @@
-// True gray image pages (CROSSPOINT_GRAY8_IMAGES): the upstream decoders
+// True gray image pages (CROSSPOINT_T5S3_RENDER): the upstream decoders
 // write 8-bit gray into a PSRAM buffer that is saved as a .px8 file next to
 // the extracted image; pages draw from that file.
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
 #include <Arduino.h>
 #include <GfxRenderer.h>
 #include <HalMemory.h>
@@ -204,4 +204,4 @@ bool ImageBlock::renderGray8(GfxRenderer& renderer, const int x, const int y) co
   }
   return true;
 }
-#endif  // CROSSPOINT_GRAY8_IMAGES
+#endif  // CROSSPOINT_T5S3_RENDER

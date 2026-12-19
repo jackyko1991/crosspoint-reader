@@ -66,7 +66,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // applies it to every activity), so it lives in the Display category.
   emit(SettingInfo::Toggle(StrId::STR_NIGHT_MODE, &CrossPointSettings::screenInverted, "screenInverted",
                            StrId::STR_CAT_DISPLAY));
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   emit(SettingInfo::Enum(StrId::STR_TEXT_WEIGHT, &CrossPointSettings::textWeight,
                          {StrId::STR_THIN, StrId::STR_REGULAR, StrId::STR_BOLD}, "textWeight", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::Enum(StrId::STR_TEXT_DARKNESS, &CrossPointSettings::textDarkness,

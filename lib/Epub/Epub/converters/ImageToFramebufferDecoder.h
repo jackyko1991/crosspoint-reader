@@ -23,7 +23,7 @@ struct RenderConfig {
   float sourceCropY = 0.0f;         // Fraction cropped equally from the top and bottom edges
   bool preserveAlpha = false;       // Skip transparent pixels instead of compositing them against white
   std::string cachePath;            // If non-empty, decoder will write pixel cache to this path
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   // When set (maxWidth * maxHeight bytes), JPEG and PNG decoders write 8-bit
   // gray here, image-local, instead of dithering into the framebuffer.
   uint8_t* gray8Out = nullptr;

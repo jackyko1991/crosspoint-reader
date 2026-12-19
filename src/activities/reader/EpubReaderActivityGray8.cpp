@@ -1,7 +1,7 @@
-// Image pages in true gray (CROSSPOINT_GRAY8_IMAGES): upstream decodes the
+// Image pages in true gray (CROSSPOINT_T5S3_RENDER): upstream decodes the
 // images once into 8-bit .px8 files; the page then shows with one 16-level
 // refresh. Text-only pages keep the upstream path.
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
 #include <BlePageTurner.h>
 #include <Epub/Page.h>
 #include <Epub/Section.h>
@@ -79,11 +79,7 @@ bool EpubReaderActivity::renderGray8ImagePage(Page& page, const int fontId, cons
   }
   const unsigned long tDecoded = millis();
 
-#ifdef CROSSPOINT_TEXT_LOOK
   const auto edges = textLook::grayLevels(static_cast<textLook::Darkness>(SETTINGS.textDarkness));
-#else
-  const auto edges = textLook::grayLevels(textLook::Darkness::Medium);
-#endif
   // Gray page first, so it reaches the panel sooner.
   const bool gray = renderer.beginGray8(edges.dark, edges.light);
   unsigned long tGray = tDecoded;
@@ -180,4 +176,4 @@ EpubReaderActivity::LookAhead EpubReaderActivity::lookAheadNextChapter(const int
   if (!p) return LookAhead::Stop;
   return predecodeGray8Images(*p) ? LookAhead::Done : LookAhead::Busy;
 }
-#endif  // CROSSPOINT_GRAY8_IMAGES
+#endif  // CROSSPOINT_T5S3_RENDER

@@ -22,13 +22,11 @@ class TtfEpdFont;
 #include <vector>
 
 #include "Bitmap.h"
-#ifdef CROSSPOINT_TEXT_LOOK
-#include "TextLook.h"
-#endif
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
 #include <HalMemory.h>
 
 #include "Gray8Page.h"
+#include "TextLook.h"
 #endif
 #include "FontVariantProvider.h"
 
@@ -46,7 +44,7 @@ class GfxRenderer {
     BW,
     GRAYSCALE_LSB,
     GRAYSCALE_MSB,
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
     GRAY8,  // 8-bit gray page, see beginGray8()
 #endif
   };
@@ -65,10 +63,8 @@ class GfxRenderer {
 
   HalDisplay& display;
   RenderMode renderMode;
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   uint8_t bwGlyphLevels_ = textLook::bwLevels(textLook::Weight::Regular);
-#endif
-#ifdef CROSSPOINT_GRAY8
   HalMemory::PsramBuffer gray8Buffer_;
   Gray8Page gray8_;
   uint8_t gray8Levels_[4] = {0, 85, 170, 255};  // glyph ink strength -> gray
@@ -491,11 +487,9 @@ class GfxRenderer {
   void displayGrayBuffer() const;
   // Active input encoding, used when drawing monochrome overlays into planes.
   bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   // Which anti-aliased glyph samples a B/W pass paints black.
   void setTextWeight(textLook::Weight weight) { bwGlyphLevels_ = textLook::bwLevels(weight); }
-#endif
-#ifdef CROSSPOINT_GRAY8
   // True 8-bit gray page for panels with a multi-level waveform. Draw the page
   // again between beginGray8() and displayGray8Buffer(): glyph edges use the
   // given dark/light grays, bitmaps keep their full range.

@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-// Text look choices for 2-bit fonts (CROSSPOINT_TEXT_LOOK): how heavy glyphs
+// Text look choices for 2-bit fonts (CROSSPOINT_T5S3_RENDER): how heavy glyphs
 // are in B/W, and how dark their anti-aliased edges are on a true gray page.
 namespace textLook {
 

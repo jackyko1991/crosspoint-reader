@@ -1,6 +1,6 @@
-// True 8-bit gray page rendering (CROSSPOINT_GRAY8). Upstream drawing code
+// True 8-bit gray page rendering (CROSSPOINT_T5S3_RENDER). Upstream drawing code
 // only hooks in here; without the flag this file is empty.
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
 #include <Logging.h>
 
 #include <algorithm>
@@ -102,4 +102,4 @@ bool GfxRenderer::drawBitmapGray8(const Bitmap& bitmap, const int x, const int y
   }
   return true;
 }
-#endif  // CROSSPOINT_GRAY8
+#endif  // CROSSPOINT_T5S3_RENDER

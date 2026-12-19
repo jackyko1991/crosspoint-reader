@@ -26,7 +26,7 @@ class HalDisplay {
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
     return einkDisplay.displayRetainedGrayscaleOverlay(x, y, w, h, restore);
   }
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   // Raw 8-bit gray (0 black .. 255 white) into a physical rectangle with the
   // panel's multi-level waveform.
   bool supportsGray8() const { return einkDisplay.supportsGray8(); }

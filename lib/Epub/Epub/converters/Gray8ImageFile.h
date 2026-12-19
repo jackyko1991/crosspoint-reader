@@ -7,7 +7,7 @@
 
 #include "DitherUtils.h"
 
-// .px8 image cache (CROSSPOINT_GRAY8_IMAGES): an image decoded at its page
+// .px8 image cache (CROSSPOINT_T5S3_RENDER): an image decoded at its page
 // size, one byte per pixel (0 black .. 255 white), for true gray pages.
 // Layout: "PX8" + version, width and height (uint16 LE), then rows.
 namespace px8 {

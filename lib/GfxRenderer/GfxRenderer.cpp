@@ -660,7 +660,7 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
   physical.dyX = nextX - physical.x;
   physical.dyY = nextY - physical.y;
 
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (mode == GRAY8) return gray8_.drawGlyph(bitmap, width, height, twoBit, physical, clip, gray8Levels_, state);
 #endif
   const glyphBitmap::Plane plane = mode == BW              ? glyphBitmap::Plane::BW
@@ -672,7 +672,7 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
     return;
   }
 #endif
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   // Absolute gray planes also draw through Plane::BW; they need every sample.
   if (mode == BW && !absoluteGrayPlanes) {
     return glyphBitmap::draw(bitmap, width, height, twoBit, plane, state, target, clip, bwGlyphLevels_);
@@ -696,7 +696,7 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
     LOG_ERR("GFX", "!! Outside range (%d, %d) -> (%d, %d)", x, y, phyX, phyY);
     return;
   }
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return gray8_.set(phyX, phyY, state ? 0 : 255);
 #endif
 
@@ -1183,7 +1183,7 @@ void GfxRenderer::fillRect(const int x, const int y, const int width, const int 
 // Any branching must be done outside the loops to avoid performance degradation.
 template <>
 void GfxRenderer::drawPixelDither<Color::LightGray>(const int x, const int y) const {
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return setGray8Logical(x, y, 192);
 #endif
   drawPixel(x, y, x % 2 == 0 && y % 2 == 0);
@@ -1191,7 +1191,7 @@ void GfxRenderer::drawPixelDither<Color::LightGray>(const int x, const int y) co
 
 template <>
 void GfxRenderer::drawPixelDither<Color::DarkGray>(const int x, const int y) const {
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return setGray8Logical(x, y, 128);
 #endif
   drawPixel(x, y, (x + y) % 2 == 0);  // TODO: maybe find a better pattern?
@@ -1259,7 +1259,7 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   int phyY0 = std::min(paY, pbY);
   int phyY1 = std::max(paY, pbY);
 
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) {
     // Dither patterns become the flat gray they stand for.
     constexpr uint8_t level = C == Color::Black ? 0 : C == Color::DarkGray ? 128 : C == Color::LightGray ? 192 : 255;
@@ -1662,7 +1662,7 @@ imagePacked::Writer makeImagePackedWriter(const GfxRenderer& renderer, int width
 bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, const int maxWidth, const int maxHeight,
                              const float cropX, const float cropY, const bool whiteAsTransparent) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return false;
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return drawBitmapGray8(bitmap, x, y, maxWidth, maxHeight, cropX, cropY, whiteAsTransparent);
 #endif
   // For 1-bit bitmaps, use optimized 1-bit rendering path (no crop support for 1-bit)
@@ -1979,7 +1979,7 @@ static unsigned long start_ms = 0;
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   start_ms = millis();
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return gray8_.clear(color);
 #endif
   if (_stripActive) {
@@ -2038,7 +2038,7 @@ bool GfxRenderer::glyphIntersectsStrip(int x0, int y0, int x1, int y1) const {
 }
 
 void GfxRenderer::invertScreen() const {
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
   if (renderMode == GRAY8) return gray8_.invert();
 #endif
   for (uint32_t i = 0; i < frameBufferSize; i++) {
@@ -2860,7 +2860,7 @@ void GfxRenderer::displayGrayBuffer() const {
   absoluteGrayPlanes = false;
 }
 
-#ifdef CROSSPOINT_GRAY8
+#ifdef CROSSPOINT_T5S3_RENDER
 void GfxRenderer::toPhysical(const int x, const int y, int* phyX, int* phyY) const {
   rotateCoordinates(orientation, x, y, phyX, phyY, panelWidth, panelHeight);
 }

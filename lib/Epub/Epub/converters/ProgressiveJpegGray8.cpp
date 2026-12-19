@@ -1,4 +1,4 @@
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
 #include "ProgressiveJpegGray8.h"
 
 #include <Arduino.h>
@@ -84,4 +84,4 @@ bool decodeProgressiveJpeg(const std::string& path, uint8_t* out, const int widt
 }
 
 }  // namespace px8
-#endif  // CROSSPOINT_GRAY8_IMAGES
+#endif  // CROSSPOINT_T5S3_RENDER

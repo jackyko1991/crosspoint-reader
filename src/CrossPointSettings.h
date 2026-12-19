@@ -303,7 +303,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
   int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
   uint8_t textAntiAliasing = 1;
-#ifdef CROSSPOINT_TEXT_LOOK
+#ifdef CROSSPOINT_T5S3_RENDER
   // textLook::Weight and textLook::Darkness, persisted by value: never reorder.
   uint8_t textWeight = 1;    // Regular
   uint8_t textDarkness = 1;  // Medium

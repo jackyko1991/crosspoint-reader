@@ -18,7 +18,7 @@
 #include "LinkNoteTitle.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
 #include "util/ReaderTestHooks.h"
 #endif
 #include "ReaderToolbarUi.h"
@@ -30,7 +30,7 @@ class EpubReaderActivity final : public ReaderActivity {
   HalMemory::PsramBuffer grayPlanes;
   size_t grayPlaneCapacity = 0;
 #endif
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   // Image page in true gray: one 16-level refresh once its images are decoded.
   // False = not applicable; the caller continues with the upstream path.
   bool renderGray8ImagePage(Page& page, int fontId, int marginTop, int marginLeft, readertest::TurnTimer& timer);
@@ -47,7 +47,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Epub::SyncMetadata> vocabularyMetadata;
   std::unique_ptr<Section> section = nullptr;
-#ifdef CROSSPOINT_GRAY8_IMAGES
+#ifdef CROSSPOINT_T5S3_RENDER
   // The next chapter while the look-ahead lays out its first pages. Dropping it
   // saves the build as a partial section file, which opening the chapter
   // reuses. It holds open cache files: drop it before the cache is deleted.
