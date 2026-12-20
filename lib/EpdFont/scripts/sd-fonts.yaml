@@ -11,7 +11,7 @@
 #   description: Human-readable description (shown in download UI and manifest)
 #   scripts:     Browser groups this family appears under (declared in scriptGroups)
 #   intervals:   Comma-separated Unicode interval presets for fontconvert_sdcard.py
-#   sizes:       Point sizes to generate (8, 10, and 12 also enable UI use)
+#   sizes:       Point sizes to generate (8, 10, and 12 also enable UI use; 14 too on the T5 S3)
 #   force_autohint: (optional) Force FreeType auto-hinter instead of native hinting
 #   styles:      Map of style name -> font source
 #                  path: relative to lib/EpdFont (for committed fonts)

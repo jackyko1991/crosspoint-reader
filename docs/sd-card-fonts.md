@@ -91,8 +91,9 @@ file from the SD card. The Fonts page can delete families stored in subfolders.
 ## Menu Fonts
 
 Choose a font under **Settings > Display > UI Font**, below **UI Theme**.
-A `.cpfont` family appears in the picker if it includes 8, 10, and 12 pt files.
-These sizes match the three menu font sizes. If an older install is missing
+A `.cpfont` family appears in the picker if it includes 8, 10, and 12 pt files
+(on the LilyGo T5 S3 also 14 pt). These sizes match the menu font sizes. If an
+older install is missing
 a size, update the family in **Manage Fonts** or add the missing files manually.
 On devices that support vector fonts, installed TTF, OTF, and TTC families also
 appear in the picker.
@@ -113,16 +114,18 @@ When **UI Font** is set to **Default**, CrossPoint can reuse the font you
 selected for reading. If a title contains a character the built-in font
 cannot draw, CrossPoint can use your SD card font for the whole title.
 
-The fallback is **size-matched**. The built-in UI fonts render at 8 pt
-(small/author lines), 10 pt (list rows) and 12 pt (book-cover titles, headers),
-so CrossPoint loads your SD family at those sizes too and maps each UI font to
+The fallback is **size-matched**. The built-in UI fonts render at 8, 10 and
+12 pt (on the LilyGo T5 S3 also 14 pt, its list rows and headers), so
+CrossPoint loads your SD family at those sizes too and maps each UI font to
 its same-size SD font. Non-Latin book names therefore appear at the same size
 as the Latin text around them. A `.cpfont` family must contain files at sizes
-**8, 10 and 12** for this UI fallback (in addition to the reader sizes 12–18) —
+**8, 10 and 12** (T5 S3: also 14) for this UI fallback (in addition to the
+reader sizes 12–18) —
 **missing these is the most common reason non-Latin UI text still shows
 replacement boxes even though the book itself renders fine.** Any missing UI
-size keeps showing boxes for that script at that size. Direct TTF/OTF/TTC
-families use the same file at all three UI sizes.
+size uses the next smaller size the family has, so that text comes out a
+little small; if no smaller size exists, it shows boxes. Direct TTF/OTF/TTC
+families use the same file at every UI size.
 
 These UI sizes only take effect if the reader-size font also matches one of
 CrossPoint's built-in fallback-detection codepoints — see `kFallbackProbes` in

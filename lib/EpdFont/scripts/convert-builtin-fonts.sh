@@ -17,7 +17,8 @@ for size in ${NOTOSANS_FONT_SIZES[@]}; do
   done
 done
 
-UI_FONT_SIZES=(10 12)
+# 14 is built in only with CROSSPOINT_UI_FONT_14 (T5S3).
+UI_FONT_SIZES=(10 12 14)
 UI_FONT_STYLES=("Regular" "Bold")
 
 # Arabic glyphs for UI text (menus, file browser titles). The built-in fonts

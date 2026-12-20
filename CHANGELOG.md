@@ -23,6 +23,12 @@ Based on upstream CrossPoint 2.1.0.
 - Settings > Display > Text Weight (Thin, Regular, Bold) for black-and-white
   text, menus included, and Gray Text Darkness (Soft, Medium, Dark) for how
   dark text edges are on pages with images, on the T5 S3.
+- On the T5 S3, lists, screen titles and the home screen's book text are one
+  size larger: 14 pt for titles and rows, 12 pt for second lines (before 12
+  and 10 pt). A `.cpfont` UI font now also needs a 14 pt file there (update
+  older families in Manage Fonts); TTF and OTF fonts need nothing new.
+- When the SD card font used for non-Latin UI text lacks a UI size, that
+  text uses the family's next smaller size instead of replacement boxes.
 - Developer tools: `scripts/devkit` (`pixi run devkit`) captures serial logs,
   screenshots (also the gray antialiasing pass), files from the card, page
   turn timings, a battery drain report and crash dumps. Files, gray

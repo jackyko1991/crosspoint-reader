@@ -148,12 +148,22 @@ constexpr UiFontSize kUiFontSizes[] = {
     {SMALL_FONT_ID, 8},
     {UI_10_FONT_ID, 10},
     {UI_12_FONT_ID, 12},
+#ifdef CROSSPOINT_UI_FONT_14
+    {UI_14_FONT_ID, 14},
+#endif
 };
 
 }  // namespace
 
+#ifdef CROSSPOINT_UI_FONT_14
+void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, const EpdFontFamily& ui10,
+                             const EpdFontFamily& ui12, const EpdFontFamily& ui14) {
+  builtinUiFonts_[3] = &ui14;
+#else
 void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, const EpdFontFamily& ui10,
                              const EpdFontFamily& ui12) {
+#endif
+  static_assert(std::size(kUiFontSizes) == UI_FONT_SLOTS, "one built-in font per UI font slot");
   builtinUiFonts_[0] = &small;
   builtinUiFonts_[1] = &ui10;
   builtinUiFonts_[2] = &ui12;
@@ -440,6 +450,7 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
     return;
   }
 
+  int smallerSdFontId = 0;
   for (size_t i = 0; i < std::size(kUiFontSizes); ++i) {
     const auto& ui = kUiFontSizes[i];
     // Use the persisted CSS variant id so UI and reader text share one prewarm set.
@@ -447,10 +458,16 @@ void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
     const int sdFontId = manager_.loadFamilyExtraSize(*family, renderer, ui.pointSize, id);
     if (sdFontId != 0) {
       cpfontUiIds_[i] = sdFontId;
+      smallerSdFontId = sdFontId;
       renderer.setFallbackFont(ui.fontId, sdFontId);
       // A CJK-only family lacks Latin and digits: the UI string is redirected
       // whole, so those glyphs come back from the built-in UI font.
       renderer.setGlyphFallbackFont(sdFontId, ui.fontId);
+    } else if (smallerSdFontId != 0) {
+      // Smaller glyphs beat replacement boxes. Not owned by this slot, so
+      // cpfontUiIds_[i] stays 0 and teardown frees the font once.
+      renderer.setFallbackFont(ui.fontId, smallerSdFontId);
+      LOG_DBG("SDFS", "No %u pt SD glyphs in %s; UI fallback uses a smaller size", ui.pointSize, familyName.c_str());
     } else {
       LOG_DBG("SDFS", "No %u pt SD glyphs for UI fallback in %s", ui.pointSize, familyName.c_str());
     }
@@ -901,7 +918,7 @@ bool SdCardFontSystem::loadUiTtf(const SdCardFontFamilyInfo& family, GfxRenderer
     if (!font->build(" ") || uiTtfFailed()) return false;
     uiTtf_[i] = std::move(font);
   }
-  // All three sizes loaded: only now replace the slots, so a failure above
+  // All sizes loaded: only now replace the slots, so a failure above
   // never leaves a slot without a font.
   for (size_t i = 0; i < std::size(uiTtf_); ++i) {
     const int id = kUiFontSizes[i].fontId;
@@ -940,6 +957,8 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
   // variant of ttf_, sharing its FreeType faces without parsing font files or
   // allocating separate FT_Face objects in DRAM.
   static constexpr size_t kUiFallbackMinInternalHeap = 24 * 1024;
+  ttfUi_.reserve(std::size(kUiFontSizes));
+  ttfUiIds_.reserve(std::size(kUiFontSizes));
   for (const auto& ui : kUiFontSizes) {
     if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) == 0) {
       const size_t internalFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

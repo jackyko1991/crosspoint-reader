@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "RecentBooksStore.h"
+#include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/blocks.h"
 #include "components/icons/book.h"
@@ -281,36 +282,38 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
                                hPaddingInSelection, cornerRadius, false, false, true, true, Color::LightGray);
     }
 
-    auto titleLines = renderer.wrappedText(UI_12_FONT_ID, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
+    // List fonts (uiScaleSpec), so a larger panel's tier applies here too.
+    const UIScaleSpec fonts = uiScaleSpec();
+    auto titleLines = renderer.wrappedText(fonts.bodyFontId, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
 
-    auto author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textWidth);
-    const int titleLineHeight = renderer.getLineHeight(UI_12_FONT_ID);
-    const int smallLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    auto author = renderer.truncatedText(fonts.smallFontId, book.author.c_str(), textWidth);
+    const int titleLineHeight = renderer.getLineHeight(fonts.bodyFontId);
+    const int smallLineHeight = renderer.getLineHeight(fonts.smallFontId);
     const int titleBlockHeight = titleLineHeight * static_cast<int>(titleLines.size());
     const int authorHeight = book.author.empty() ? 0 : smallLineHeight * 3 / 2;
     constexpr int progressGap = 12;
     constexpr int barGap = 2;
     constexpr int barHeight = 4;
     const bool showProgress =
-        progress >= 0 && textWidth >= renderer.getTextWidth(UI_10_FONT_ID, "100%", EpdFontFamily::BOLD);
+        progress >= 0 && textWidth >= renderer.getTextWidth(fonts.smallFontId, "100%", EpdFontFamily::BOLD);
     const int progressHeight = showProgress ? progressGap + smallLineHeight + barGap + barHeight : 0;
     const int totalBlockHeight = titleBlockHeight + authorHeight + progressHeight;
     int titleY = tileY + tileHeight / 2 - totalBlockHeight / 2;
     const int textX = tileX + hPaddingInSelection + coverWidth + LyraMetrics::values.verticalSpacing;
     for (const auto& line : titleLines) {
-      renderer.drawText(UI_12_FONT_ID, textX, titleY, line.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(fonts.bodyFontId, textX, titleY, line.c_str(), true, EpdFontFamily::BOLD);
       titleY += titleLineHeight;
     }
     if (!book.author.empty()) {
       titleY += smallLineHeight / 2;
-      renderer.drawText(UI_10_FONT_ID, textX, titleY, author.c_str(), true);
+      renderer.drawText(fonts.smallFontId, textX, titleY, author.c_str(), true);
       titleY += smallLineHeight;
     }
     if (showProgress) {
       const int progressY = titleY + progressGap;
       char label[12];
       snprintf(label, sizeof(label), "%d%%", progress);
-      renderer.drawText(UI_10_FONT_ID, textX, progressY, label, true, EpdFontFamily::BOLD);
+      renderer.drawText(fonts.smallFontId, textX, progressY, label, true, EpdFontFamily::BOLD);
       const int barY = progressY + smallLineHeight + barGap;
       renderer.drawRect(textX, barY, textWidth, barHeight);
       renderer.fillRect(textX + 1, barY + 1, textWidth - 2, barHeight - 2, false);

@@ -32,7 +32,12 @@ class SdCardFontSystem {
   SdCardFontSystem(const SdCardFontSystem&) = delete;
   SdCardFontSystem& operator=(const SdCardFontSystem&) = delete;
   /// Discover SD card fonts and load user's saved selection. Call once during setup.
+#ifdef CROSSPOINT_UI_FONT_14
+  void begin(GfxRenderer& renderer, const EpdFontFamily& small, const EpdFontFamily& ui10, const EpdFontFamily& ui12,
+             const EpdFontFamily& ui14);
+#else
   void begin(GfxRenderer& renderer, const EpdFontFamily& small, const EpdFontFamily& ui10, const EpdFontFamily& ui12);
+#endif
 
   /// Ensure the correct SD font family is loaded for the current settings.
   /// Call before entering the reader or after settings change.
@@ -121,7 +126,7 @@ class SdCardFontSystem {
   void releaseTtfSources(TtfSource*& sources, const TtfSource* other);
   TtfSource* unusedTtfSources(const TtfSource* other);
   bool canShareTtfSources(const TtfSource* sources) const;
-  // Load `family` at the three UI sizes and bind the UI font slots to it.
+  // Load `family` at every UI size and bind the UI font slots to it.
   bool loadUiTtf(const SdCardFontFamilyInfo& family, GfxRenderer& renderer);
   // Unbind and free the vector UI font, if one is loaded.
   void unloadUiTtf(GfxRenderer& renderer);
@@ -151,8 +156,14 @@ class SdCardFontSystem {
   SdCardFontRegistry registry_;
   SdCardFontManager manager_;
   SdCardFontManager uiCpfonts_;
-  int cpfontUiIds_[3] = {};
-  const EpdFontFamily* builtinUiFonts_[3] = {};
+  // Built-in UI font sizes: 8, 10, 12, and 14 with CROSSPOINT_UI_FONT_14.
+#ifdef CROSSPOINT_UI_FONT_14
+  static constexpr size_t UI_FONT_SLOTS = 4;
+#else
+  static constexpr size_t UI_FONT_SLOTS = 3;
+#endif
+  int cpfontUiIds_[UI_FONT_SLOTS] = {};
+  const EpdFontFamily* builtinUiFonts_[UI_FONT_SLOTS] = {};
   char activeUiFontName_[SdCardFontRegistry::FAMILY_NAME_CAPACITY] = "";
   std::atomic<bool> registryDirty_{false};
 
@@ -205,9 +216,9 @@ class SdCardFontSystem {
   void clearTtfVariants(GfxRenderer& renderer);
 
   // UI and reader can share a current, complete source slot for the same family.
-  // uiTtf_[0] owns the FreeType faces; the other two are sized variants of it.
+  // uiTtf_[0] owns the FreeType faces; the others are sized variants of it.
   TtfSource* uiTtfSources_ = nullptr;
-  std::unique_ptr<TtfEpdFont> uiTtf_[3];
+  std::unique_ptr<TtfEpdFont> uiTtf_[UI_FONT_SLOTS];
 #endif  // CROSSPOINT_VECTOR_FONTS
 };
 
