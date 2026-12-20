@@ -65,9 +65,10 @@ Based on upstream CrossPoint 2.1.0.
   while idle on battery. An idle freeze left the wake-up settings of the
   button and touch pins active through the restart, so every start ended in
   a watchdog reset; only download mode could recover the device. The cause
-  of the freeze is not known yet, so idle light sleep is off in this release.
-  Its wake-up code is fixed for when it returns: it no longer takes over the
-  touch interrupt, and it logs its wake-ups once a minute.
+  of the freeze is not known yet. Idle light sleep stays on: its wake-up code
+  no longer takes over the touch interrupt, and it logs its wake-ups once a
+  minute (SD card log) to help find the freeze. An 11-hour idle run on
+  battery had no freeze and averaged about 4 mA.
 - In UI text (book titles, status bar), Latin letters and
   digits that an SD card font lacks come from the built-in UI font.
 - On the T5 S3, menus and popups no longer keep a highlighted row: a row
